@@ -1,0 +1,62 @@
+import { expect, type Page } from '@playwright/test';
+
+export class PortalPage {
+  constructor(private readonly page: Page) {}
+
+  async goto(): Promise<void> {
+    await this.page.goto('/');
+  }
+
+  async signIn(email: string, password: string): Promise<void> {
+    await this.page.getByLabel('Email address').fill(email);
+    await this.page.getByLabel('Password').fill(password);
+    await this.page.getByRole('button', { name: 'Sign in' }).click();
+  }
+
+  async submitReading(options: {
+    fuel?: 'electricity' | 'gas';
+    valueKwh: string;
+    readingDate?: string;
+    isRollover?: boolean;
+  }): Promise<void> {
+    if (options.fuel) {
+      await this.page.getByLabel('Fuel type').selectOption(options.fuel);
+    }
+    await this.page.getByLabel('Meter reading (kWh)').fill(options.valueKwh);
+    if (options.readingDate) {
+      await this.page.getByLabel('Reading date').fill(options.readingDate);
+    }
+    const rollover = this.page.getByLabel('Verified 5-digit meter rollover');
+    if (options.isRollover) {
+      await rollover.check();
+    } else if (await rollover.isChecked()) {
+      await rollover.uncheck();
+    }
+    await this.page.getByRole('button', { name: 'Submit reading' }).click();
+  }
+
+  async submitPayment(amountPounds: string, token = 'tok_visa_4242'): Promise<void> {
+    await this.page.getByLabel('Payment amount (£)').fill(amountPounds);
+    await this.page.getByLabel('Payment card token').fill(token);
+    await this.page.getByRole('button', { name: 'Pay now' }).click();
+  }
+
+  balanceLocator() {
+    return this.page.getByTestId('current-balance');
+  }
+
+  statusBanner() {
+    return this.page.getByRole('status');
+  }
+
+  alertBanner() {
+    return this.page.getByRole('alert');
+  }
+
+  async assertNoHorizontalOverflow(): Promise<void> {
+    const overflow = await this.page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+}

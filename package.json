@@ -6,15 +6,30 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint:openapi": "redocly lint openapi/energy-portal.v1.yaml",
+    "build:web": "vite build",
     "test:dotnet": "dotnet test EnergyPortal.sln --configuration Release --verbosity minimal",
     "test:smoke": "playwright test --grep @smoke",
     "test:playwright": "playwright test",
-    "verify": "npm run typecheck && npm run lint:openapi && npm run test:dotnet && npm run test:playwright"
+    "verify": "npm run typecheck && npm run lint:openapi && npm run build:web && npm run test:dotnet && npm run test:playwright"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
     "@playwright/test": "^1.52.0",
     "@redocly/cli": "^1.34.5",
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.15.0",
-    "typescript": "^5.8.3"
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "js-yaml": "^4.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "yaml": "^2.9.1"
   }
 }

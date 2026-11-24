@@ -1,13 +1,19 @@
 # Energy Supplier Portal Automation
 
-Contract-first UK renewable energy supplier SUT (**C# / .NET 10 ASP.NET Core Minimal API** + responsive React/Vite UI planned for Phase 1) and plain **`@playwright/test` + TypeScript** automation suite covering meter readings, integer-pence billing reconciliation, and controllable resilience/fault injection.
+Contract-first UK renewable energy supplier SUT (**C# / .NET 10 ASP.NET Core Minimal API** + responsive **React / Vite** customer portal) paired with a plain **`@playwright/test` + TypeScript** automation suite covering meter readings, integer-pence billing reconciliation, controllable resilience/fault injection, mobile-web viewports, WCAG accessibility (`axe-core`), and `k6` performance smoke testing.
 
-## Current Phase: Phase 0 (Feasibility & Contract Probe)
+## Architecture & Lanes
 
-- **OpenAPI 3.1 Contract:** `openapi/energy-portal.v1.yaml` (linted via Redocly)
-- **Minimal .NET 10 API:** `src/EnergyPortal.Api` (`/health`, local-only guarded `/api/test/reset` and `/api/test/faults`)
-- **xUnit Guard Tests:** `tests/EnergyPortal.Api.Tests` (proves non-local hosts and `Production` environments are refused with `403`)
-- **Playwright Smoke Suite:** `tests/e2e/health.smoke.spec.ts`
+| Lane | Location | Coverage |
+|---|---|---|
+| **OpenAPI 3.1 Contract** | `openapi/energy-portal.v1.yaml` | Lint-gated via Redocly; runtime payloads validated via Ajv (`tests/contracts/openapiValidator.ts`) |
+| **C# / .NET 10 SUT & Unit Suite** | `src/EnergyPortal.Api`, `tests/EnergyPortal.Api.Tests` | Integer-pence UK billing (standing charge + kWh × rate + 5% VAT), meter rollover, idempotency, local-only fault guard (`403` on non-local/Production) |
+| **Responsive Customer Portal** | `src/EnergyPortal.Web` | Semantic HTML/ARIA React + Vite SPA built into `src/EnergyPortal.Api/wwwroot` |
+| **API Contract & Rules** | `tests/api/energy-api.spec.ts` | Schema checks, `READING_TOO_LOW` / `FUTURE_DATE_NOT_ALLOWED` `422`s, cross-account `403` isolation, idempotency, billing & payment math |
+| **Desktop & Mobile-Web E2E** | `tests/e2e/portal-journeys.spec.ts` | Read-only `@smoke` check, UI↔API billing reconciliation, one-off payment, `Desktop Chrome` + `Pixel 7` + `iPhone 14` zero-overflow verification |
+| **Resilience & Fault Injection** | `tests/resilience/fault-resilience.spec.ts` | `billing-sync` 503 + retry recovery, `payment-gateway` timeout with zero balance drift, `tariff-lookup` malformed degradation, browser offline recovery |
+| **Accessibility (WCAG A+AA)** | `tests/a11y/accessibility.spec.ts` | `@axe-core/playwright` across 5 representative states (Login, Dashboard, Validation Error, Reading Success, Fault Alert) — zero waivers |
+| **Performance Smoke (`k6`)** | `perf/month-end-readings.k6.js` | Month-end surge threshold script (`p(95) < 300ms`, error rate `< 1%`) |
 
 ## Verification
 
@@ -15,4 +21,4 @@ Contract-first UK renewable energy supplier SUT (**C# / .NET 10 ASP.NET Core Min
 npm run verify
 ```
 
-Runs `lint:openapi`, `dotnet test`, and the Playwright `@smoke` suite against a locally booted .NET 10 API instance.
+Runs `typecheck` → `lint:openapi` → `build:web` → `test:dotnet` → `test:playwright` (all 6 Playwright projects).

@@ -2,8 +2,58 @@ using EnergyPortal.Api;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<FaultStore>();
+builder.Services.AddSingleton<EnergyStore>();
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+});
 
 var app = builder.Build();
+app.UseCors();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+static IResult UnauthorizedProblem() =>
+    Results.Problem(
+        title: "Authentication required",
+        detail: "Provide a valid Bearer token from POST /api/auth/login.",
+        statusCode: StatusCodes.Status401Unauthorized,
+        type: "https://energy-portal.local/problems/unauthorized",
+        extensions: new Dictionary<string, object?> { ["errorCode"] = "UNAUTHORIZED" });
+
+static IResult ForbiddenAccountProblem(string accountId) =>
+    Results.Problem(
+        title: "Account access forbidden",
+        detail: $"Authenticated customer is not permitted to access account '{accountId}'.",
+        statusCode: StatusCodes.Status403Forbidden,
+        type: "https://energy-portal.local/problems/forbidden",
+        extensions: new Dictionary<string, object?> { ["errorCode"] = "ACCOUNT_FORBIDDEN" });
+
+static IResult ToProblem(DomainError error) =>
+    Results.Problem(
+        title: error.Title,
+        detail: error.Detail,
+        statusCode: error.StatusCode,
+        type: $"https://energy-portal.local/problems/{error.ErrorCode.ToLowerInvariant().Replace('_', '-')}",
+        extensions: new Dictionary<string, object?> { ["errorCode"] = error.ErrorCode });
+
+static IResult? AuthorizeAccount(HttpContext ctx, EnergyStore store, string accountId)
+{
+    var authHeader = ctx.Request.Headers.Authorization.ToString();
+    var tokenAccountId = store.ResolveAccountIdFromToken(authHeader);
+    if (tokenAccountId is null)
+    {
+        return UnauthorizedProblem();
+    }
+
+    if (!string.Equals(tokenAccountId, accountId, StringComparison.Ordinal))
+    {
+        return ForbiddenAccountProblem(accountId);
+    }
+
+    return null;
+}
 
 app.MapGet("/health", (IHostEnvironment env, FaultStore faults) =>
     Results.Ok(new
@@ -14,6 +64,100 @@ app.MapGet("/health", (IHostEnvironment env, FaultStore faults) =>
         activeFaults = faults.ActiveCount,
         utcTime = DateTimeOffset.UtcNow
     }));
+
+app.MapPost("/api/auth/login", (LoginRequest request, EnergyStore store) =>
+{
+    var result = store.Authenticate(request);
+    return result is null ? UnauthorizedProblem() : Results.Ok(result);
+});
+
+app.MapGet("/api/accounts/{accountId}", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    if (await faults.ApplyIfFaultedAsync("tariff-lookup", ct) is { } faultResult)
+    {
+        return faultResult;
+    }
+
+    var summary = store.GetAccountSummary(accountId);
+    return summary is null
+        ? Results.Problem(title: "Account not found", statusCode: 404, type: "https://energy-portal.local/problems/not-found")
+        : Results.Ok(summary);
+});
+
+app.MapGet("/api/accounts/{accountId}/readings", (string accountId, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var readings = store.GetReadings(accountId);
+    return readings is null
+        ? Results.Problem(title: "Account not found", statusCode: 404, type: "https://energy-portal.local/problems/not-found")
+        : Results.Ok(readings);
+});
+
+app.MapPost("/api/accounts/{accountId}/readings", async (string accountId, SubmitReadingRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    if (await faults.ApplyIfFaultedAsync("billing-sync", ct) is { } faultResult)
+    {
+        return faultResult;
+    }
+
+    var idempotencyKey = ctx.Request.Headers["Idempotency-Key"].FirstOrDefault();
+    var (reading, error) = store.SubmitReading(accountId, request, idempotencyKey);
+    if (error is not null || reading is null)
+    {
+        return ToProblem(error!);
+    }
+
+    return Results.Created($"/api/accounts/{accountId}/readings/{reading.ReadingId}", reading);
+});
+
+app.MapGet("/api/accounts/{accountId}/statements", (string accountId, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var statements = store.GetStatements(accountId);
+    return statements is null
+        ? Results.Problem(title: "Account not found", statusCode: 404, type: "https://energy-portal.local/problems/not-found")
+        : Results.Ok(statements);
+});
+
+app.MapPost("/api/accounts/{accountId}/payments", async (string accountId, SubmitPaymentRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    if (await faults.ApplyIfFaultedAsync("payment-gateway", ct) is { } faultResult)
+    {
+        return faultResult;
+    }
+
+    var idempotencyKey = ctx.Request.Headers["Idempotency-Key"].FirstOrDefault();
+    var (receipt, error) = store.SubmitPayment(accountId, request, idempotencyKey);
+    if (error is not null || receipt is null)
+    {
+        return ToProblem(error!);
+    }
+
+    return Results.Created($"/api/accounts/{accountId}/payments/{receipt.PaymentId}", receipt);
+});
 
 var testGroup = app.MapGroup("/api/test")
     .AddEndpointFilter(async (invocationContext, next) =>
@@ -28,9 +172,10 @@ var testGroup = app.MapGroup("/api/test")
         return await next(invocationContext);
     });
 
-testGroup.MapPost("/reset", (FaultStore faults) =>
+testGroup.MapPost("/reset", (FaultStore faults, EnergyStore store) =>
 {
     faults.Clear();
+    store.Reset();
     return Results.Ok(new
     {
         status = "ok",
@@ -66,6 +211,8 @@ testGroup.MapDelete("/faults", (FaultStore faults) =>
         message = "All fault rules cleared."
     });
 });
+
+app.MapFallbackToFile("index.html");
 
 app.Run();
 

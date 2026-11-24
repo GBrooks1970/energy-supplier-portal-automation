@@ -4,6 +4,7 @@ obj/
 *.user
 *.suo
 TestResults/
+src/EnergyPortal.Api/wwwroot/
 
 # Node / Playwright
 node_modules/
