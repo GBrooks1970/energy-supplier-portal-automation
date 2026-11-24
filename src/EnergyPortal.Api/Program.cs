@@ -159,6 +159,63 @@ app.MapPost("/api/accounts/{accountId}/payments", async (string accountId, Submi
     return Results.Created($"/api/accounts/{accountId}/payments/{receipt.PaymentId}", receipt);
 });
 
+app.MapPost("/api/quotes", async (QuoteRequest request, FaultStore faults, CancellationToken ct) =>
+{
+    if (await faults.ApplyIfFaultedAsync("tariff-lookup", ct) is { } faultResult)
+    {
+        return faultResult;
+    }
+
+    var (quote, error) = QuoteCalculator.Calculate(request);
+    return error is not null || quote is null ? ToProblem(error!) : Results.Ok(quote);
+});
+
+app.MapPost("/api/accounts/{accountId}/tariff-switch", (string accountId, TariffSwitchRequest request, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var (account, error) = store.SwitchTariff(accountId, request);
+    return error is not null || account is null ? ToProblem(error!) : Results.Ok(account);
+});
+
+app.MapGet("/api/accounts/{accountId}/usage", (string accountId, string? granularity, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var (usage, error) = store.GetUsageAnalytics(accountId, granularity ?? "day");
+    return error is not null || usage is null ? ToProblem(error!) : Results.Ok(usage);
+});
+
+app.MapGet("/api/accounts/{accountId}/direct-debit", (string accountId, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var dd = store.GetDirectDebit(accountId);
+    return dd is null
+        ? Results.Problem(title: "Account not found", statusCode: 404, type: "https://energy-portal.local/problems/not-found")
+        : Results.Ok(dd);
+});
+
+app.MapPut("/api/accounts/{accountId}/direct-debit", (string accountId, UpdateDirectDebitRequest request, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var (dd, error) = store.UpdateDirectDebit(accountId, request);
+    return error is not null || dd is null ? ToProblem(error!) : Results.Ok(dd);
+});
+
 var testGroup = app.MapGroup("/api/test")
     .AddEndpointFilter(async (invocationContext, next) =>
     {
