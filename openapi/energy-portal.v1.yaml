@@ -1,0 +1,563 @@
+openapi: 3.1.0
+info:
+  title: UK Renewable Energy Supplier Portal API
+  version: 0.1.0
+  summary: Contract-first API for the Energy Supplier Portal SUT (Phase 0 / MVP)
+  description: |
+    Deterministic UK renewable energy supplier API backing the Energy Supplier Portal
+    automation showcase. All monetary amounts are represented in integer minor units
+    (GBP pence) to eliminate floating-point rounding drift.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:5085
+    description: Local test server
+tags:
+  - name: System
+    description: Service health and readiness checks
+  - name: Auth
+    description: Synthetic customer authentication
+  - name: Accounts
+    description: Customer account summaries and tariff metadata
+  - name: Readings
+    description: Electricity and gas meter reading submission and history
+  - name: Billing
+    description: Statements and one-off payments in integer pence
+  - name: TestControl
+    description: Local/test-environment-only deterministic reset and fault injection
+paths:
+  /health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Service readiness probe
+      description: Returns service status, environment mode, and active fault count.
+      responses:
+        '200':
+          description: Service is healthy and ready to accept requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      operationId: loginCustomer
+      summary: Authenticate a synthetic customer account
+      description: Exchanges synthetic customer credentials for a bearer session token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authentication succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+  /api/accounts/{accountId}:
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: Retrieve customer account summary
+      description: Returns account details, tariff unit/standing rates in pence, and current balance.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Account summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSummary'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+  /api/accounts/{accountId}/readings:
+    get:
+      tags: [Readings]
+      operationId: listReadings
+      summary: List meter readings for an account
+      description: Returns chronological electricity and gas readings for the customer account.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Meter reading history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadingListResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+    post:
+      tags: [Readings]
+      operationId: submitReading
+      summary: Submit a manual meter reading
+      description: Validates and records a manual reading, triggering billing recalculation.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitReadingRequest'
+      responses:
+        '201':
+          description: Meter reading accepted and recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeterReading'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableProblem'
+  /api/accounts/{accountId}/statements:
+    get:
+      tags: [Billing]
+      operationId: listStatements
+      summary: List billing statements for an account
+      description: Returns statements with integer-pence line items and 5% UK domestic VAT.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Account billing statements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementListResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+  /api/accounts/{accountId}/payments:
+    post:
+      tags: [Billing]
+      operationId: submitPayment
+      summary: Submit a one-off card payment
+      description: Processes a mock card payment in integer pence and updates account balance atomically.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitPaymentRequest'
+      responses:
+        '201':
+          description: Payment accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentReceipt'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableProblem'
+        '504':
+          $ref: '#/components/responses/GatewayTimeoutProblem'
+  /api/test/reset:
+    post:
+      tags: [TestControl]
+      operationId: resetTestState
+      summary: Reset synthetic accounts and clear faults (local/test only)
+      description: Deterministically re-seeds synthetic accounts and clears injected faults. Refused on non-local hosts.
+      responses:
+        '200':
+          description: State reset succeeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestControlResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+  /api/test/faults:
+    get:
+      tags: [TestControl]
+      operationId: listFaults
+      summary: List active fault injection rules (local/test only)
+      description: Returns currently configured downstream fault injection rules. Refused on non-local hosts.
+      responses:
+        '200':
+          description: Active fault rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FaultListResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+    post:
+      tags: [TestControl]
+      operationId: configureFault
+      summary: Configure a downstream fault injection rule (local/test only)
+      description: Injects deterministic 503, timeout, or malformed responses for a target boundary. Refused on non-local hosts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaultRuleRequest'
+      responses:
+        '200':
+          description: Fault rule applied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FaultRule'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+    delete:
+      tags: [TestControl]
+      operationId: clearFaults
+      summary: Clear all active fault injection rules (local/test only)
+      description: Removes all configured downstream fault rules. Refused on non-local hosts.
+      responses:
+        '200':
+          description: All fault rules cleared
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestControlResponse'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: OpaqueTestToken
+  parameters:
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      description: Synthetic UK energy account identifier
+      schema:
+        type: string
+        example: GE-100001
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-generated idempotency key preventing duplicate mutations on retry
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  responses:
+    UnauthorizedProblem:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ForbiddenProblem:
+      description: Action forbidden for caller or non-local host
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFoundProblem:
+      description: Requested resource was not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ValidationProblem:
+      description: Domain validation error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    ServiceUnavailableProblem:
+      description: Downstream dependency temporarily unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    GatewayTimeoutProblem:
+      description: Downstream dependency timed out
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, environment, activeFaults, utcTime]
+      properties:
+        status:
+          type: string
+          enum: [healthy]
+        service:
+          type: string
+          example: energy-portal-api
+        environment:
+          type: string
+          example: Development
+        activeFaults:
+          type: integer
+          minimum: 0
+        utcTime:
+          type: string
+          format: date-time
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 1
+    LoginResponse:
+      type: object
+      required: [token, accountId, customerName]
+      properties:
+        token:
+          type: string
+        accountId:
+          type: string
+        customerName:
+          type: string
+    AccountSummary:
+      type: object
+      required:
+        - accountId
+        - customerName
+        - tariffName
+        - unitRatePence
+        - standingChargePencePerDay
+        - balancePence
+      properties:
+        accountId:
+          type: string
+        customerName:
+          type: string
+        tariffName:
+          type: string
+        unitRatePence:
+          type: integer
+          minimum: 1
+        standingChargePencePerDay:
+          type: integer
+          minimum: 0
+        balancePence:
+          type: integer
+    SubmitReadingRequest:
+      type: object
+      required: [fuel, valueKwh, readingDate]
+      properties:
+        fuel:
+          type: string
+          enum: [electricity, gas]
+        valueKwh:
+          type: integer
+          minimum: 0
+          maximum: 999999
+        readingDate:
+          type: string
+          format: date
+        isRollover:
+          type: boolean
+          default: false
+    MeterReading:
+      type: object
+      required: [readingId, accountId, fuel, valueKwh, readingDate, submittedAtUtc]
+      properties:
+        readingId:
+          type: string
+        accountId:
+          type: string
+        fuel:
+          type: string
+          enum: [electricity, gas]
+        valueKwh:
+          type: integer
+        readingDate:
+          type: string
+          format: date
+        submittedAtUtc:
+          type: string
+          format: date-time
+    ReadingListResponse:
+      type: object
+      required: [accountId, readings]
+      properties:
+        accountId:
+          type: string
+        readings:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeterReading'
+    Statement:
+      type: object
+      required:
+        - statementId
+        - accountId
+        - consumptionKwh
+        - energyChargePence
+        - standingChargePence
+        - vatPence
+        - totalPence
+        - issuedAtUtc
+      properties:
+        statementId:
+          type: string
+        accountId:
+          type: string
+        consumptionKwh:
+          type: integer
+          minimum: 0
+        energyChargePence:
+          type: integer
+          minimum: 0
+        standingChargePence:
+          type: integer
+          minimum: 0
+        vatPence:
+          type: integer
+          minimum: 0
+        totalPence:
+          type: integer
+          minimum: 0
+        issuedAtUtc:
+          type: string
+          format: date-time
+    StatementListResponse:
+      type: object
+      required: [accountId, balancePence, statements]
+      properties:
+        accountId:
+          type: string
+        balancePence:
+          type: integer
+        statements:
+          type: array
+          items:
+            $ref: '#/components/schemas/Statement'
+    SubmitPaymentRequest:
+      type: object
+      required: [amountPence, paymentToken]
+      properties:
+        amountPence:
+          type: integer
+          minimum: 100
+          maximum: 500000
+        paymentToken:
+          type: string
+          minLength: 4
+    PaymentReceipt:
+      type: object
+      required: [paymentId, accountId, amountPence, newBalancePence, processedAtUtc]
+      properties:
+        paymentId:
+          type: string
+        accountId:
+          type: string
+        amountPence:
+          type: integer
+        newBalancePence:
+          type: integer
+        processedAtUtc:
+          type: string
+          format: date-time
+    FaultRuleRequest:
+      type: object
+      required: [target, mode]
+      properties:
+        target:
+          type: string
+          enum: [billing-sync, payment-gateway, tariff-lookup]
+        mode:
+          type: string
+          enum: [http-503, timeout, malformed-json]
+        delayMs:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+        remainingHits:
+          type: integer
+          minimum: 1
+          description: Optional hit count after which the fault automatically clears
+    FaultRule:
+      allOf:
+        - $ref: '#/components/schemas/FaultRuleRequest'
+        - type: object
+          required: [configuredAtUtc]
+          properties:
+            configuredAtUtc:
+              type: string
+              format: date-time
+    FaultListResponse:
+      type: object
+      required: [faults]
+      properties:
+        faults:
+          type: array
+          items:
+            $ref: '#/components/schemas/FaultRule'
+    TestControlResponse:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          example: ok
+        message:
+          type: string
+    ProblemDetails:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        errorCode:
+          type: string
