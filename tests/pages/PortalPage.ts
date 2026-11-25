@@ -62,6 +62,19 @@ export class PortalPage {
     await this.page.getByRole('button', { name: 'Update Direct Debit' }).click();
   }
 
+  async submitSolarReading(options: {
+    quarter: string;
+    generationKwh: string;
+    exportKwh: string;
+    photo: { name: string; mimeType: string; buffer: Buffer };
+  }): Promise<void> {
+    await this.page.getByLabel('FiT quarter').fill(options.quarter);
+    await this.page.getByLabel('Generation reading (kWh)').fill(options.generationKwh);
+    await this.page.getByLabel('Export reading (kWh)').fill(options.exportKwh);
+    await this.page.getByLabel('Meter photo (PNG, JPEG, or WebP)').setInputFiles(options.photo);
+    await this.page.getByRole('button', { name: 'Submit solar reading' }).click();
+  }
+
   balanceLocator() {
     return this.page.getByTestId('current-balance');
   }

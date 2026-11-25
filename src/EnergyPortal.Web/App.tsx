@@ -78,6 +78,32 @@ interface DirectDebitArrangement {
   updatedAtUtc: string;
 }
 
+interface SolarExportSubmission {
+  submissionId: string;
+  accountId: string;
+  quarter: string;
+  generationKwh: number;
+  exportKwh: number;
+  generationDeltaKwh: number;
+  exportDeltaKwh: number;
+  totalCreditPence: number;
+  newBalancePence: number;
+  photoFileName: string;
+  photoContentType: string;
+  photoSizeBytes: number;
+}
+
+interface SolarExportSummary {
+  accountId: string;
+  fitReference: string;
+  generationRatePencePerKwh: number;
+  exportRatePencePerKwh: number;
+  totalExportCreditPence: number;
+  lastGenerationKwh: number;
+  lastExportKwh: number;
+  submissions: SolarExportSubmission[];
+}
+
 const SESSION_KEY = 'energy_portal_session';
 
 function formatGbp(pence: number): string {
@@ -147,6 +173,16 @@ export function App() {
   const [ddStatus, setDdStatus] = useState<string | null>(null);
   const [ddError, setDdError] = useState<string | null>(null);
 
+  // Phase 3: Solar Export / Feed-in Tariff (FiT)
+  const [solarSummary, setSolarSummary] = useState<SolarExportSummary | null>(null);
+  const [solarQuarter, setSolarQuarter] = useState('2026-Q4');
+  const [solarGenKwh, setSolarGenKwh] = useState('4300');
+  const [solarExpKwh, setSolarExpKwh] = useState('1950');
+  const [solarPhoto, setSolarPhoto] = useState<File | null>(null);
+  const [solarIdemKey, setSolarIdemKey] = useState(() => `fit-${Date.now()}`);
+  const [solarStatus, setSolarStatus] = useState<string | null>(null);
+  const [solarError, setSolarError] = useState<string | null>(null);
+
   const loadUsage = useCallback(
     async (activeSession: Session, granularity: 'day' | 'week' | 'month') => {
       try {
@@ -186,10 +222,11 @@ export function App() {
       }
 
       try {
-        const [rdRes, stRes, ddRes] = await Promise.all([
+        const [rdRes, stRes, ddRes, solarRes] = await Promise.all([
           fetch(`/api/accounts/${activeSession.accountId}/readings`, { headers }),
           fetch(`/api/accounts/${activeSession.accountId}/statements`, { headers }),
           fetch(`/api/accounts/${activeSession.accountId}/direct-debit`, { headers }),
+          fetch(`/api/accounts/${activeSession.accountId}/solar-export`, { headers }),
         ]);
 
         if (rdRes.ok) {
@@ -206,6 +243,9 @@ export function App() {
           setDirectDebit(ddData);
           setDdPounds((ddData.monthlyAmountPence / 100).toFixed(2));
           setDdDay(String(ddData.collectionDay));
+        }
+        if (solarRes.ok) {
+          setSolarSummary((await solarRes.json()) as SolarExportSummary);
         }
       } catch {
         // Handled gracefully without crashing dashboard
@@ -437,6 +477,50 @@ export function App() {
       );
     } catch {
       setDdError('Network error while updating Direct Debit.');
+    }
+  }
+
+  async function handleSubmitSolar(event: React.FormEvent) {
+    event.preventDefault();
+    if (!session) return;
+    setSolarStatus(null);
+    setSolarError(null);
+
+    if (!solarPhoto) {
+      setSolarError('Please select a meter photo (PNG, JPEG, or WebP) before submitting.');
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('quarter', solarQuarter);
+    formData.append('generationKwh', solarGenKwh);
+    formData.append('exportKwh', solarExpKwh);
+    formData.append('meterPhoto', solarPhoto);
+
+    try {
+      const res = await fetch(`/api/accounts/${session.accountId}/solar-export/submissions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.token}`,
+          'Idempotency-Key': solarIdemKey,
+        },
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const problem = await res.json().catch(() => null);
+        setSolarError(problem?.detail ?? 'Could not submit solar export reading.');
+        return;
+      }
+
+      const created = (await res.json()) as SolarExportSubmission;
+      setSolarStatus(
+        `Solar submission accepted (${created.submissionId}: ${formatGbp(created.totalCreditPence)} credit applied).`,
+      );
+      setSolarIdemKey(`fit-${Date.now()}`);
+      await loadAccountData(session);
+    } catch {
+      setSolarError('Network error while uploading solar export reading.');
     }
   }
 
@@ -838,6 +922,106 @@ export function App() {
             </div>
 
             {quoteSection}
+
+            <section className="card" aria-labelledby="solar-heading">
+              <h2 id="solar-heading">Solar export &amp; Feed-in Tariff (FiT)</h2>
+              {solarSummary && (
+                <p data-testid="solar-summary">
+                  FiT Ref: <strong>{solarSummary.fitReference}</strong> · Rates:{' '}
+                  {solarSummary.generationRatePencePerKwh}p/kWh generation,{' '}
+                  {solarSummary.exportRatePencePerKwh}p/kWh export · Total credits:{' '}
+                  <strong>{formatGbp(solarSummary.totalExportCreditPence)}</strong>
+                </p>
+              )}
+              {solarStatus && (
+                <div className="status-banner" role="status">
+                  {solarStatus}
+                </div>
+              )}
+              {solarError && (
+                <div className="alert" role="alert">
+                  {solarError}
+                </div>
+              )}
+              <form onSubmit={handleSubmitSolar}>
+                <div className="grid-two">
+                  <div className="field">
+                    <label htmlFor="solar-quarter">FiT quarter</label>
+                    <input
+                      id="solar-quarter"
+                      type="text"
+                      value={solarQuarter}
+                      onChange={(e) => setSolarQuarter(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="solar-photo">Meter photo (PNG, JPEG, or WebP)</label>
+                    <input
+                      id="solar-photo"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => setSolarPhoto(e.target.files?.[0] ?? null)}
+                    />
+                  </div>
+                </div>
+                <div className="grid-two">
+                  <div className="field">
+                    <label htmlFor="solar-gen">Generation reading (kWh)</label>
+                    <input
+                      id="solar-gen"
+                      type="number"
+                      inputMode="numeric"
+                      value={solarGenKwh}
+                      onChange={(e) => setSolarGenKwh(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="solar-exp">Export reading (kWh)</label>
+                    <input
+                      id="solar-exp"
+                      type="number"
+                      inputMode="numeric"
+                      value={solarExpKwh}
+                      onChange={(e) => setSolarExpKwh(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+                <button type="submit" className="btn">
+                  Submit solar reading
+                </button>
+              </form>
+              {solarSummary && solarSummary.submissions.length > 0 && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Quarter</th>
+                        <th>Gen / Export</th>
+                        <th>Credit</th>
+                        <th>Photo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {solarSummary.submissions.map((sub) => (
+                        <tr key={sub.submissionId}>
+                          <td>{sub.submissionId}</td>
+                          <td>{sub.quarter}</td>
+                          <td>
+                            +{sub.generationDeltaKwh} / +{sub.exportDeltaKwh} kWh
+                          </td>
+                          <td>{formatGbp(sub.totalCreditPence)}</td>
+                          <td>{sub.photoFileName}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
 
             <section className="card" aria-labelledby="statements-heading">
               <h2 id="statements-heading">Billing statements</h2>

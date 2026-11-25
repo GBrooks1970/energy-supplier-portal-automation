@@ -18,9 +18,15 @@ public sealed class EnergyAccountState
     public int DirectDebitCollectionDay { get; set; }
     public int DirectDebitRecommendedPence { get; init; }
     public DateTimeOffset DirectDebitUpdatedAtUtc { get; set; }
+    public required string FitReference { get; init; }
+    public required int GenerationRatePencePerKwh { get; init; }
+    public required int ExportRatePencePerKwh { get; init; }
+    public int LastGenerationKwh { get; set; }
+    public int LastExportKwh { get; set; }
     public List<MeterReading> Readings { get; } = [];
     public List<Statement> Statements { get; } = [];
     public List<PaymentReceipt> Payments { get; } = [];
+    public List<SolarExportSubmission> SolarSubmissions { get; } = [];
 }
 
 public sealed record DomainError(int StatusCode, string Title, string Detail, string ErrorCode);
@@ -32,6 +38,7 @@ public sealed class EnergyStore
     private readonly ConcurrentDictionary<string, string> _tokens = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MeterReading> _readingIdempotency = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PaymentReceipt> _paymentIdempotency = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SolarExportSubmission> _solarIdempotency = new(StringComparer.Ordinal);
     private int _sequence = 100;
 
     public EnergyStore()
@@ -47,6 +54,7 @@ public sealed class EnergyStore
             _tokens.Clear();
             _readingIdempotency.Clear();
             _paymentIdempotency.Clear();
+            _solarIdempotency.Clear();
             _sequence = 100;
 
             var alice = new EnergyAccountState
@@ -63,7 +71,12 @@ public sealed class EnergyStore
                 DirectDebitAmountPence = 8500,
                 DirectDebitCollectionDay = 1,
                 DirectDebitRecommendedPence = 9000,
-                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 1, 8, 0, 0, TimeSpan.Zero)
+                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 1, 8, 0, 0, TimeSpan.Zero),
+                FitReference = "FIT-UK-900101",
+                GenerationRatePencePerKwh = 7,
+                ExportRatePencePerKwh = 15,
+                LastGenerationKwh = 4200,
+                LastExportKwh = 1900
             };
             alice.Readings.Add(new MeterReading(
                 "RD-001",
@@ -103,7 +116,12 @@ public sealed class EnergyStore
                 DirectDebitAmountPence = 6500,
                 DirectDebitCollectionDay = 15,
                 DirectDebitRecommendedPence = 6800,
-                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 15, 8, 0, 0, TimeSpan.Zero)
+                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 15, 8, 0, 0, TimeSpan.Zero),
+                FitReference = "FIT-UK-900102",
+                GenerationRatePencePerKwh = 7,
+                ExportRatePencePerKwh = 15,
+                LastGenerationKwh = 1000,
+                LastExportKwh = 400
             };
             bob.Readings.Add(new MeterReading(
                 "RD-003",
@@ -509,6 +527,119 @@ public sealed class EnergyStore
                 account.DirectDebitCollectionDay,
                 account.DirectDebitRecommendedPence,
                 account.DirectDebitUpdatedAtUtc), null);
+        }
+    }
+
+    public SolarExportSummary? GetSolarExportSummary(string accountId)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return null;
+            }
+
+            return new SolarExportSummary(
+                account.AccountId,
+                account.FitReference,
+                account.GenerationRatePencePerKwh,
+                account.ExportRatePencePerKwh,
+                account.SolarSubmissions.Sum(s => s.TotalCreditPence),
+                account.LastGenerationKwh,
+                account.LastExportKwh,
+                account.SolarSubmissions.ToList());
+        }
+    }
+
+    public (SolarExportSubmission? Submission, DomainError? Error) SubmitSolarExport(
+        string accountId,
+        string quarter,
+        int generationKwh,
+        int exportKwh,
+        ValidatedPhoto photo,
+        string? idempotencyKey)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            {
+                var compositeKey = $"{accountId}:solar:{idempotencyKey.Trim()}";
+                if (_solarIdempotency.TryGetValue(compositeKey, out var existing))
+                {
+                    return (existing, null);
+                }
+            }
+
+            var cleanQuarter = quarter?.Trim() ?? string.Empty;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(cleanQuarter, @"^\d{4}-Q[1-4]$"))
+            {
+                return (null, new DomainError(
+                    422,
+                    "Invalid quarter format",
+                    "Quarter must match YYYY-Q1..Q4 (e.g. 2026-Q4).",
+                    "INVALID_QUARTER"));
+            }
+
+            if (generationKwh < account.LastGenerationKwh || exportKwh < account.LastExportKwh)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Solar reading lower than previous",
+                    $"Submitted readings (generation {generationKwh}, export {exportKwh}) cannot be lower than previous ({account.LastGenerationKwh}, {account.LastExportKwh}).",
+                    "READING_TOO_LOW"));
+            }
+
+            var generationDelta = generationKwh - account.LastGenerationKwh;
+            var exportDelta = exportKwh - account.LastExportKwh;
+            if (exportDelta > generationDelta)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Export exceeds generation",
+                    $"Exported solar energy ({exportDelta} kWh) cannot exceed generated solar energy ({generationDelta} kWh).",
+                    "EXPORT_EXCEEDS_GENERATION"));
+            }
+
+            var generationPaymentPence = generationDelta * account.GenerationRatePencePerKwh;
+            var exportPaymentPence = exportDelta * account.ExportRatePencePerKwh;
+            var totalCreditPence = generationPaymentPence + exportPaymentPence;
+
+            account.LastGenerationKwh = generationKwh;
+            account.LastExportKwh = exportKwh;
+            account.BalancePence -= totalCreditPence;
+
+            var seq = ++_sequence;
+            var submission = new SolarExportSubmission(
+                $"FIT-{seq}",
+                account.AccountId,
+                cleanQuarter,
+                generationKwh,
+                exportKwh,
+                generationDelta,
+                exportDelta,
+                generationPaymentPence,
+                exportPaymentPence,
+                totalCreditPence,
+                account.BalancePence,
+                photo.FileName,
+                photo.ContentType,
+                photo.SizeBytes,
+                photo.Sha256Hex,
+                DateTimeOffset.UtcNow);
+
+            account.SolarSubmissions.Add(submission);
+
+            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            {
+                _solarIdempotency[$"{accountId}:solar:{idempotencyKey.Trim()}"] = submission;
+            }
+
+            return (submission, null);
         }
     }
 }

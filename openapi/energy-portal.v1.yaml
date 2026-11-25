@@ -30,6 +30,8 @@ tags:
     description: Smart meter historic consumption analytics in kWh and pence
   - name: DirectDebit
     description: Monthly Direct Debit inspection and adjustment
+  - name: SolarExport
+    description: Feed-in Tariff (FiT) and Solar Export quarterly submissions with meter photo upload
   - name: TestControl
     description: Local/test-environment-only deterministic reset and fault injection
 paths:
@@ -331,6 +333,73 @@ paths:
           $ref: '#/components/responses/ForbiddenProblem'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+  /api/accounts/{accountId}/solar-export:
+    get:
+      tags: [SolarExport]
+      operationId: getSolarExportSummary
+      summary: Retrieve Feed-in Tariff (FiT) and Solar Export summary
+      description: Returns FiT reference, generation/export rates in pence, total credits, and quarterly submissions.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Solar export summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SolarExportSummary'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+  /api/accounts/{accountId}/solar-export/submissions:
+    post:
+      tags: [SolarExport]
+      operationId: submitSolarExportReading
+      summary: Submit quarterly solar generation/export readings with meter photo
+      description: Validates readings and uploaded meter photo (MIME, magic bytes, size) and credits the account balance.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [quarter, generationKwh, exportKwh, meterPhoto]
+              properties:
+                quarter:
+                  type: string
+                  example: 2026-Q4
+                generationKwh:
+                  type: integer
+                  minimum: 0
+                exportKwh:
+                  type: integer
+                  minimum: 0
+                meterPhoto:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Solar export submission accepted and credited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SolarExportSubmission'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableProblem'
   /api/test/reset:
     post:
       tags: [TestControl]
@@ -835,3 +904,86 @@ components:
           type: integer
           minimum: 1
           maximum: 28
+    SolarExportSubmission:
+      type: object
+      required:
+        - submissionId
+        - accountId
+        - quarter
+        - generationKwh
+        - exportKwh
+        - generationDeltaKwh
+        - exportDeltaKwh
+        - generationPaymentPence
+        - exportPaymentPence
+        - totalCreditPence
+        - newBalancePence
+        - photoFileName
+        - photoContentType
+        - photoSizeBytes
+        - photoSha256
+        - submittedAtUtc
+      properties:
+        submissionId:
+          type: string
+        accountId:
+          type: string
+        quarter:
+          type: string
+        generationKwh:
+          type: integer
+        exportKwh:
+          type: integer
+        generationDeltaKwh:
+          type: integer
+        exportDeltaKwh:
+          type: integer
+        generationPaymentPence:
+          type: integer
+        exportPaymentPence:
+          type: integer
+        totalCreditPence:
+          type: integer
+        newBalancePence:
+          type: integer
+        photoFileName:
+          type: string
+        photoContentType:
+          type: string
+        photoSizeBytes:
+          type: integer
+        photoSha256:
+          type: string
+        submittedAtUtc:
+          type: string
+          format: date-time
+    SolarExportSummary:
+      type: object
+      required:
+        - accountId
+        - fitReference
+        - generationRatePencePerKwh
+        - exportRatePencePerKwh
+        - totalExportCreditPence
+        - lastGenerationKwh
+        - lastExportKwh
+        - submissions
+      properties:
+        accountId:
+          type: string
+        fitReference:
+          type: string
+        generationRatePencePerKwh:
+          type: integer
+        exportRatePencePerKwh:
+          type: integer
+        totalExportCreditPence:
+          type: integer
+        lastGenerationKwh:
+          type: integer
+        lastExportKwh:
+          type: integer
+        submissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SolarExportSubmission'

@@ -97,3 +97,31 @@ public sealed record DirectDebitArrangement(
     DateTimeOffset UpdatedAtUtc);
 
 public sealed record UpdateDirectDebitRequest(int MonthlyAmountPence, int CollectionDay);
+
+public sealed record SolarExportSubmission(
+    string SubmissionId,
+    string AccountId,
+    string Quarter,
+    int GenerationKwh,
+    int ExportKwh,
+    int GenerationDeltaKwh,
+    int ExportDeltaKwh,
+    int GenerationPaymentPence,
+    int ExportPaymentPence,
+    int TotalCreditPence,
+    int NewBalancePence,
+    string PhotoFileName,
+    string PhotoContentType,
+    long PhotoSizeBytes,
+    string PhotoSha256,
+    DateTimeOffset SubmittedAtUtc);
+
+public sealed record SolarExportSummary(
+    string AccountId,
+    string FitReference,
+    int GenerationRatePencePerKwh,
+    int ExportRatePencePerKwh,
+    int TotalExportCreditPence,
+    int LastGenerationKwh,
+    int LastExportKwh,
+    IReadOnlyList<SolarExportSubmission> Submissions);

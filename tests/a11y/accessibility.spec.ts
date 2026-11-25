@@ -81,4 +81,22 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await expect(page.getByTestId('quote-results')).toBeVisible();
     await assertZeroAxeViolations(page, 'public-quote-results');
   });
+
+  test('S7: Solar Export FiT submission and invalid photo alert have zero WCAG A/AA violations', async ({
+    authenticatedPage,
+  }) => {
+    const portal = new PortalPage(authenticatedPage);
+    await portal.submitSolarReading({
+      quarter: '2026-Q4',
+      generationKwh: '4300',
+      exportKwh: '1950',
+      photo: {
+        name: 'spoof.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from('not a real png'),
+      },
+    });
+    await expect(portal.alertBanner()).toBeVisible();
+    await assertZeroAxeViolations(authenticatedPage, 'solar-invalid-photo-alert');
+  });
 });
