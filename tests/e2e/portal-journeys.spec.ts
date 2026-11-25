@@ -100,4 +100,35 @@ test.describe('Customer portal E2E & mobile-web journeys', () => {
     expect((await acctRes.json()).tariffName).toBe('Smart EV Renewable');
     await portal.assertNoHorizontalOverflow();
   });
+
+  test('customer submits quarterly solar FiT reading with meter photo and reconciles credit balance', async ({
+    authenticatedPage,
+    authedRequest,
+    customerSession,
+  }) => {
+    const portal = new PortalPage(authenticatedPage);
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+
+    await portal.submitSolarReading({
+      quarter: '2026-Q4',
+      generationKwh: '4300',
+      exportKwh: '1950',
+      photo: {
+        name: 'solar-q4.png',
+        mimeType: 'image/png',
+        buffer: validPng,
+      },
+    });
+
+    await expect(authenticatedPage.getByRole('status')).toContainText('£14.50 credit applied');
+    await expect(portal.balanceLocator()).toHaveText('£30.50');
+    await expect(authenticatedPage.getByText('solar-q4.png')).toBeVisible();
+
+    const acctRes = await authedRequest.get(`/api/accounts/${customerSession.accountId}`);
+    expect((await acctRes.json()).balancePence).toBe(3050);
+    await portal.assertNoHorizontalOverflow();
+  });
 });

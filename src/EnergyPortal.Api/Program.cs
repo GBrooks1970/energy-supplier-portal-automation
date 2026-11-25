@@ -216,6 +216,61 @@ app.MapPut("/api/accounts/{accountId}/direct-debit", (string accountId, UpdateDi
     return error is not null || dd is null ? ToProblem(error!) : Results.Ok(dd);
 });
 
+app.MapGet("/api/accounts/{accountId}/solar-export", (string accountId, HttpContext ctx, EnergyStore store) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    var summary = store.GetSolarExportSummary(accountId);
+    return summary is null
+        ? Results.Problem(title: "Account not found", statusCode: 404, type: "https://energy-portal.local/problems/not-found")
+        : Results.Ok(summary);
+});
+
+app.MapPost("/api/accounts/{accountId}/solar-export/submissions", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+{
+    if (AuthorizeAccount(ctx, store, accountId) is { } authError)
+    {
+        return authError;
+    }
+
+    if (await faults.ApplyIfFaultedAsync("billing-sync", ct) is { } faultResult)
+    {
+        return faultResult;
+    }
+
+    if (!ctx.Request.HasFormContentType)
+    {
+        return ToProblem(new DomainError(422, "Multipart form required", "Submit solar readings as multipart/form-data with a meterPhoto file.", "INVALID_CONTENT_TYPE"));
+    }
+
+    var form = await ctx.Request.ReadFormAsync(ct);
+    var quarter = form["quarter"].ToString();
+    if (!int.TryParse(form["generationKwh"].ToString(), out var generationKwh) ||
+        !int.TryParse(form["exportKwh"].ToString(), out var exportKwh))
+    {
+        return ToProblem(new DomainError(422, "Invalid solar reading values", "generationKwh and exportKwh must be whole integers.", "INVALID_READING_FORMAT"));
+    }
+
+    var photoFile = form.Files.GetFile("meterPhoto");
+    var (validatedPhoto, photoError) = await SolarPhotoValidator.ValidateAsync(photoFile, ct);
+    if (photoError is not null || validatedPhoto is null)
+    {
+        return ToProblem(photoError!);
+    }
+
+    var idempotencyKey = ctx.Request.Headers["Idempotency-Key"].FirstOrDefault();
+    var (submission, error) = store.SubmitSolarExport(accountId, quarter, generationKwh, exportKwh, validatedPhoto, idempotencyKey);
+    if (error is not null || submission is null)
+    {
+        return ToProblem(error!);
+    }
+
+    return Results.Created($"/api/accounts/{accountId}/solar-export/submissions/{submission.SubmissionId}", submission);
+}).DisableAntiforgery();
+
 var testGroup = app.MapGroup("/api/test")
     .AddEndpointFilter(async (invocationContext, next) =>
     {
