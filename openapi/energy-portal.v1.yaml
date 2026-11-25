@@ -24,6 +24,12 @@ tags:
     description: Electricity and gas meter reading submission and history
   - name: Billing
     description: Statements and one-off payments in integer pence
+  - name: Quotes
+    description: Public UK renewable tariff quote calculator and tariff switching
+  - name: Usage
+    description: Smart meter historic consumption analytics in kWh and pence
+  - name: DirectDebit
+    description: Monthly Direct Debit inspection and adjustment
   - name: TestControl
     description: Local/test-environment-only deterministic reset and fault injection
 paths:
@@ -193,6 +199,138 @@ paths:
           $ref: '#/components/responses/ServiceUnavailableProblem'
         '504':
           $ref: '#/components/responses/GatewayTimeoutProblem'
+  /api/quotes:
+    post:
+      tags: [Quotes]
+      operationId: calculateQuotes
+      summary: Calculate UK renewable tariff quotes for a postcode and usage profile
+      description: Returns deterministic Fixed, Smart EV, and Heat Pump tariff quotes in integer pence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuoteRequest'
+      responses:
+        '200':
+          description: Calculated tariff quotes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteResponse'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableProblem'
+  /api/accounts/{accountId}/tariff-switch:
+    post:
+      tags: [Quotes]
+      operationId: switchTariff
+      summary: Switch an authenticated customer to an eligible tariff
+      description: Updates the customer's active tariff and unit/standing rates atomically.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TariffSwitchRequest'
+      responses:
+        '200':
+          description: Updated account summary after tariff switch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSummary'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+  /api/accounts/{accountId}/usage:
+    get:
+      tags: [Usage]
+      operationId: getUsageAnalytics
+      summary: Retrieve smart meter historic usage analytics
+      description: Returns consumption buckets in kWh and integer pence by day, week, or month.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: granularity
+          in: query
+          required: false
+          description: Aggregation window for usage buckets
+          schema:
+            type: string
+            enum: [day, week, month]
+            default: day
+      responses:
+        '200':
+          description: Historic usage analytics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageAnalyticsResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
+  /api/accounts/{accountId}/direct-debit:
+    get:
+      tags: [DirectDebit]
+      operationId: getDirectDebit
+      summary: Retrieve current monthly Direct Debit arrangement
+      description: Returns current monthly amount, collection day, and recommended amount in pence.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: Current Direct Debit details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectDebitArrangement'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+    put:
+      tags: [DirectDebit]
+      operationId: updateDirectDebit
+      summary: Update monthly Direct Debit amount and collection day
+      description: Validates and updates monthly Direct Debit amount (1000p-100000p) and collection day (1-28).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDirectDebitRequest'
+      responses:
+        '200':
+          description: Updated Direct Debit arrangement
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectDebitArrangement'
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '422':
+          $ref: '#/components/responses/ValidationProblem'
   /api/test/reset:
     post:
       tags: [TestControl]
@@ -561,3 +699,139 @@ components:
           type: string
         errorCode:
           type: string
+    QuoteRequest:
+      type: object
+      required: [postcode, meterType, annualElectricityKwh]
+      properties:
+        postcode:
+          type: string
+          example: SN15 1GH
+        meterType:
+          type: string
+          enum: [standard, economy7, smart]
+        annualElectricityKwh:
+          type: integer
+          minimum: 500
+          maximum: 50000
+        hasEv:
+          type: boolean
+          default: false
+        hasHeatPump:
+          type: boolean
+          default: false
+    TariffQuote:
+      type: object
+      required:
+        - tariffCode
+        - tariffName
+        - unitRatePence
+        - offPeakRatePence
+        - standingChargePencePerDay
+        - estimatedAnnualPence
+        - estimatedMonthlyPence
+        - requiresSmartMeter
+        - eligible
+      properties:
+        tariffCode:
+          type: string
+          enum: [RENEWABLE_FIXED_12M, SMART_EV_RENEWABLE, HEAT_PUMP_RENEWABLE]
+        tariffName:
+          type: string
+        unitRatePence:
+          type: integer
+        offPeakRatePence:
+          type: integer
+        standingChargePencePerDay:
+          type: integer
+        estimatedAnnualPence:
+          type: integer
+        estimatedMonthlyPence:
+          type: integer
+        requiresSmartMeter:
+          type: boolean
+        eligible:
+          type: boolean
+        ineligibilityReason:
+          type: [string, 'null']
+    QuoteResponse:
+      type: object
+      required: [postcode, region, meterType, annualElectricityKwh, quotes]
+      properties:
+        postcode:
+          type: string
+        region:
+          type: string
+        meterType:
+          type: string
+          enum: [standard, economy7, smart]
+        annualElectricityKwh:
+          type: integer
+        quotes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TariffQuote'
+    TariffSwitchRequest:
+      type: object
+      required: [tariffCode]
+      properties:
+        tariffCode:
+          type: string
+          enum: [RENEWABLE_FIXED_12M, SMART_EV_RENEWABLE, HEAT_PUMP_RENEWABLE]
+    UsageBucket:
+      type: object
+      required: [periodLabel, kwh, costPence]
+      properties:
+        periodLabel:
+          type: string
+        kwh:
+          type: integer
+          minimum: 0
+        costPence:
+          type: integer
+          minimum: 0
+    UsageAnalyticsResponse:
+      type: object
+      required: [accountId, granularity, totalKwh, totalCostPence, buckets]
+      properties:
+        accountId:
+          type: string
+        granularity:
+          type: string
+          enum: [day, week, month]
+        totalKwh:
+          type: integer
+        totalCostPence:
+          type: integer
+        buckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageBucket'
+    DirectDebitArrangement:
+      type: object
+      required: [accountId, monthlyAmountPence, collectionDay, recommendedAmountPence, updatedAtUtc]
+      properties:
+        accountId:
+          type: string
+        monthlyAmountPence:
+          type: integer
+        collectionDay:
+          type: integer
+          minimum: 1
+          maximum: 28
+        recommendedAmountPence:
+          type: integer
+        updatedAtUtc:
+          type: string
+          format: date-time
+    UpdateDirectDebitRequest:
+      type: object
+      required: [monthlyAmountPence, collectionDay]
+      properties:
+        monthlyAmountPence:
+          type: integer
+          minimum: 1000
+          maximum: 100000
+        collectionDay:
+          type: integer
+          minimum: 1
+          maximum: 28

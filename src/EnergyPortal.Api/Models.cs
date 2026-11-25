@@ -51,3 +51,49 @@ public sealed record PaymentReceipt(
     int AmountPence,
     int NewBalancePence,
     DateTimeOffset ProcessedAtUtc);
+
+public sealed record QuoteRequest(
+    string Postcode,
+    string MeterType,
+    int AnnualElectricityKwh,
+    bool HasEv = false,
+    bool HasHeatPump = false);
+
+public sealed record TariffQuote(
+    string TariffCode,
+    string TariffName,
+    int UnitRatePence,
+    int OffPeakRatePence,
+    int StandingChargePencePerDay,
+    int EstimatedAnnualPence,
+    int EstimatedMonthlyPence,
+    bool RequiresSmartMeter,
+    bool Eligible,
+    string? IneligibilityReason);
+
+public sealed record QuoteResponse(
+    string Postcode,
+    string Region,
+    string MeterType,
+    int AnnualElectricityKwh,
+    IReadOnlyList<TariffQuote> Quotes);
+
+public sealed record TariffSwitchRequest(string TariffCode);
+
+public sealed record UsageBucket(string PeriodLabel, int Kwh, int CostPence);
+
+public sealed record UsageAnalyticsResponse(
+    string AccountId,
+    string Granularity,
+    int TotalKwh,
+    int TotalCostPence,
+    IReadOnlyList<UsageBucket> Buckets);
+
+public sealed record DirectDebitArrangement(
+    string AccountId,
+    int MonthlyAmountPence,
+    int CollectionDay,
+    int RecommendedAmountPence,
+    DateTimeOffset UpdatedAtUtc);
+
+public sealed record UpdateDirectDebitRequest(int MonthlyAmountPence, int CollectionDay);

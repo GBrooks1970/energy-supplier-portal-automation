@@ -35,6 +35,49 @@ interface Statement {
   issuedAtUtc: string;
 }
 
+interface TariffQuote {
+  tariffCode: 'RENEWABLE_FIXED_12M' | 'SMART_EV_RENEWABLE' | 'HEAT_PUMP_RENEWABLE';
+  tariffName: string;
+  unitRatePence: number;
+  offPeakRatePence: number;
+  standingChargePencePerDay: number;
+  estimatedAnnualPence: number;
+  estimatedMonthlyPence: number;
+  requiresSmartMeter: boolean;
+  eligible: boolean;
+  ineligibilityReason: string | null;
+}
+
+interface QuoteResponse {
+  postcode: string;
+  region: string;
+  meterType: string;
+  annualElectricityKwh: number;
+  quotes: TariffQuote[];
+}
+
+interface UsageBucket {
+  periodLabel: string;
+  kwh: number;
+  costPence: number;
+}
+
+interface UsageAnalytics {
+  accountId: string;
+  granularity: 'day' | 'week' | 'month';
+  totalKwh: number;
+  totalCostPence: number;
+  buckets: UsageBucket[];
+}
+
+interface DirectDebitArrangement {
+  accountId: string;
+  monthlyAmountPence: number;
+  collectionDay: number;
+  recommendedAmountPence: number;
+  updatedAtUtc: string;
+}
+
 const SESSION_KEY = 'energy_portal_session';
 
 function formatGbp(pence: number): string {
@@ -84,45 +127,94 @@ export function App() {
   const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  const loadAccountData = useCallback(async (activeSession: Session) => {
-    const headers = { Authorization: `Bearer ${activeSession.token}` };
-    setAccountError(null);
+  // Phase 2: Public tariff quote & switch calculator
+  const [quotePostcode, setQuotePostcode] = useState('SN15 1GH');
+  const [quoteMeterType, setQuoteMeterType] = useState<'standard' | 'economy7' | 'smart'>('smart');
+  const [quoteAnnualKwh, setQuoteAnnualKwh] = useState('3200');
+  const [quoteResult, setQuoteResult] = useState<QuoteResponse | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [switchStatus, setSwitchStatus] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
-    try {
-      const acctRes = await fetch(`/api/accounts/${activeSession.accountId}`, { headers });
-      if (!acctRes.ok) {
-        const problem = await acctRes.json().catch(() => null);
-        setAccountError(
-          problem?.detail ?? 'Unable to load tariff and account summary right now. Please try again later.',
+  // Phase 2: Smart usage analytics
+  const [usageGranularity, setUsageGranularity] = useState<'day' | 'week' | 'month'>('day');
+  const [usage, setUsage] = useState<UsageAnalytics | null>(null);
+
+  // Phase 2: Direct Debit management
+  const [directDebit, setDirectDebit] = useState<DirectDebitArrangement | null>(null);
+  const [ddPounds, setDdPounds] = useState('85.00');
+  const [ddDay, setDdDay] = useState('1');
+  const [ddStatus, setDdStatus] = useState<string | null>(null);
+  const [ddError, setDdError] = useState<string | null>(null);
+
+  const loadUsage = useCallback(
+    async (activeSession: Session, granularity: 'day' | 'week' | 'month') => {
+      try {
+        const res = await fetch(
+          `/api/accounts/${activeSession.accountId}/usage?granularity=${granularity}`,
+          { headers: { Authorization: `Bearer ${activeSession.token}` } },
         );
-      } else {
-        const acctData = (await acctRes.json()) as AccountSummary;
-        setAccount(acctData);
-        setBalancePence(acctData.balancePence);
+        if (res.ok) {
+          setUsage((await res.json()) as UsageAnalytics);
+        }
+      } catch {
+        // Degrade gracefully
       }
-    } catch {
-      setAccountError('Network error while loading account summary. Please try again later.');
-    }
+    },
+    [],
+  );
 
-    try {
-      const [rdRes, stRes] = await Promise.all([
-        fetch(`/api/accounts/${activeSession.accountId}/readings`, { headers }),
-        fetch(`/api/accounts/${activeSession.accountId}/statements`, { headers }),
-      ]);
+  const loadAccountData = useCallback(
+    async (activeSession: Session) => {
+      const headers = { Authorization: `Bearer ${activeSession.token}` };
+      setAccountError(null);
 
-      if (rdRes.ok) {
-        const rdData = (await rdRes.json()) as { readings: MeterReading[] };
-        setReadings(rdData.readings);
+      try {
+        const acctRes = await fetch(`/api/accounts/${activeSession.accountId}`, { headers });
+        if (!acctRes.ok) {
+          const problem = await acctRes.json().catch(() => null);
+          setAccountError(
+            problem?.detail ?? 'Unable to load tariff and account summary right now. Please try again later.',
+          );
+        } else {
+          const acctData = (await acctRes.json()) as AccountSummary;
+          setAccount(acctData);
+          setBalancePence(acctData.balancePence);
+        }
+      } catch {
+        setAccountError('Network error while loading account summary. Please try again later.');
       }
-      if (stRes.ok) {
-        const stData = (await stRes.json()) as { balancePence: number; statements: Statement[] };
-        setStatements(stData.statements);
-        setBalancePence(stData.balancePence);
+
+      try {
+        const [rdRes, stRes, ddRes] = await Promise.all([
+          fetch(`/api/accounts/${activeSession.accountId}/readings`, { headers }),
+          fetch(`/api/accounts/${activeSession.accountId}/statements`, { headers }),
+          fetch(`/api/accounts/${activeSession.accountId}/direct-debit`, { headers }),
+        ]);
+
+        if (rdRes.ok) {
+          const rdData = (await rdRes.json()) as { readings: MeterReading[] };
+          setReadings(rdData.readings);
+        }
+        if (stRes.ok) {
+          const stData = (await stRes.json()) as { balancePence: number; statements: Statement[] };
+          setStatements(stData.statements);
+          setBalancePence(stData.balancePence);
+        }
+        if (ddRes.ok) {
+          const ddData = (await ddRes.json()) as DirectDebitArrangement;
+          setDirectDebit(ddData);
+          setDdPounds((ddData.monthlyAmountPence / 100).toFixed(2));
+          setDdDay(String(ddData.collectionDay));
+        }
+      } catch {
+        // Handled gracefully without crashing dashboard
       }
-    } catch {
-      // Handled gracefully without crashing dashboard
-    }
-  }, []);
+
+      await loadUsage(activeSession, usageGranularity);
+    },
+    [loadUsage, usageGranularity],
+  );
 
   useEffect(() => {
     if (session) {
@@ -158,6 +250,8 @@ export function App() {
     setReadings([]);
     setStatements([]);
     setBalancePence(null);
+    setUsage(null);
+    setDirectDebit(null);
   }
 
   async function handleSubmitReading(event: React.FormEvent) {
@@ -251,6 +345,199 @@ export function App() {
     }
   }
 
+  async function handleCalculateQuotes(event: React.FormEvent) {
+    event.preventDefault();
+    setQuoteError(null);
+    setSwitchStatus(null);
+    setSwitchError(null);
+
+    const annualElectricityKwh = Number.parseInt(quoteAnnualKwh, 10);
+    if (Number.isNaN(annualElectricityKwh)) {
+      setQuoteError('Enter a valid annual electricity usage in kWh.');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/quotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          postcode: quotePostcode,
+          meterType: quoteMeterType,
+          annualElectricityKwh,
+        }),
+      });
+      if (!res.ok) {
+        const problem = await res.json().catch(() => null);
+        setQuoteError(problem?.detail ?? 'Unable to calculate quotes right now. Please try again.');
+        setQuoteResult(null);
+        return;
+      }
+      setQuoteResult((await res.json()) as QuoteResponse);
+    } catch {
+      setQuoteError('Quote service unreachable. Please try again later.');
+    }
+  }
+
+  async function handleSwitchTariff(tariffCode: TariffQuote['tariffCode']) {
+    if (!session) return;
+    setSwitchStatus(null);
+    setSwitchError(null);
+
+    try {
+      const res = await fetch(`/api/accounts/${session.accountId}/tariff-switch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ tariffCode }),
+      });
+      if (!res.ok) {
+        const problem = await res.json().catch(() => null);
+        setSwitchError(problem?.detail ?? 'Could not switch tariff.');
+        return;
+      }
+      const updated = (await res.json()) as AccountSummary;
+      setAccount(updated);
+      setSwitchStatus(`Tariff switched to ${updated.tariffName}.`);
+      await loadUsage(session, usageGranularity);
+    } catch {
+      setSwitchError('Network error while switching tariff.');
+    }
+  }
+
+  async function handleUpdateDirectDebit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!session) return;
+    setDdStatus(null);
+    setDdError(null);
+
+    const monthlyAmountPence = Math.round(Number.parseFloat(ddPounds) * 100);
+    const collectionDay = Number.parseInt(ddDay, 10);
+
+    try {
+      const res = await fetch(`/api/accounts/${session.accountId}/direct-debit`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ monthlyAmountPence, collectionDay }),
+      });
+      if (!res.ok) {
+        const problem = await res.json().catch(() => null);
+        setDdError(problem?.detail ?? 'Could not update Direct Debit.');
+        return;
+      }
+      const updated = (await res.json()) as DirectDebitArrangement;
+      setDirectDebit(updated);
+      setDdStatus(
+        `Direct Debit updated to ${formatGbp(updated.monthlyAmountPence)}/month on day ${updated.collectionDay}.`,
+      );
+    } catch {
+      setDdError('Network error while updating Direct Debit.');
+    }
+  }
+
+  const maxBucketKwh = usage ? Math.max(...usage.buckets.map((b) => b.kwh), 1) : 1;
+
+  const quoteSection = (
+    <section className="card" aria-labelledby="quote-heading">
+      <h2 id="quote-heading">Get a 100% renewable tariff quote</h2>
+      {quoteError && (
+        <div className="alert" role="alert">
+          {quoteError}
+        </div>
+      )}
+      {switchStatus && (
+        <div className="status-banner" role="status">
+          {switchStatus}
+        </div>
+      )}
+      {switchError && (
+        <div className="alert" role="alert">
+          {switchError}
+        </div>
+      )}
+      <form onSubmit={handleCalculateQuotes}>
+        <div className="grid-two">
+          <div className="field">
+            <label htmlFor="quote-postcode">UK Postcode</label>
+            <input
+              id="quote-postcode"
+              type="text"
+              value={quotePostcode}
+              onChange={(e) => setQuotePostcode(e.target.value)}
+              required
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="quote-meter">Meter type</label>
+            <select
+              id="quote-meter"
+              value={quoteMeterType}
+              onChange={(e) => setQuoteMeterType(e.target.value as 'standard' | 'economy7' | 'smart')}
+            >
+              <option value="smart">Smart meter</option>
+              <option value="standard">Standard meter</option>
+              <option value="economy7">Economy 7</option>
+            </select>
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="quote-kwh">Estimated annual electricity (kWh)</label>
+          <input
+            id="quote-kwh"
+            type="number"
+            inputMode="numeric"
+            value={quoteAnnualKwh}
+            onChange={(e) => setQuoteAnnualKwh(e.target.value)}
+            required
+          />
+        </div>
+        <button type="submit" className="btn">
+          Calculate quotes
+        </button>
+      </form>
+
+      {quoteResult && (
+        <div data-testid="quote-results">
+          <p>
+            Quotes for <strong>{quoteResult.postcode}</strong> ({quoteResult.region} region ·{' '}
+            {quoteResult.annualElectricityKwh} kWh/year):
+          </p>
+          <div className="quote-grid">
+            {quoteResult.quotes.map((q) => (
+              <article key={q.tariffCode} className="quote-card">
+                <h3>{q.tariffName}</h3>
+                <span className={`badge ${q.eligible ? 'badge-ok' : 'badge-warn'}`}>
+                  {q.eligible ? 'Eligible' : 'Smart meter required'}
+                </span>
+                <div>
+                  <strong>{formatGbp(q.estimatedMonthlyPence)}/month</strong> ({formatGbp(q.estimatedAnnualPence)}/year)
+                </div>
+                <div>
+                  {q.unitRatePence}p/kWh peak · {q.offPeakRatePence}p/kWh off-peak · {q.standingChargePencePerDay}p/day
+                </div>
+                {q.ineligibilityReason && <div>{q.ineligibilityReason}</div>}
+                {session && q.eligible && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleSwitchTariff(q.tariffCode)}
+                  >
+                    Switch to {q.tariffName}
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+
   return (
     <>
       <header className="app-header">
@@ -266,39 +553,42 @@ export function App() {
 
       <main className="app-main">
         {!session ? (
-          <section className="card" aria-labelledby="login-heading">
-            <h2 id="login-heading">Sign in to your energy account</h2>
-            {loginError && (
-              <div className="alert" role="alert">
-                {loginError}
-              </div>
-            )}
-            <form onSubmit={handleLogin}>
-              <div className="field">
-                <label htmlFor="login-email">Email address</label>
-                <input
-                  id="login-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="login-password">Password</label>
-                <input
-                  id="login-password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                />
-              </div>
-              <button type="submit" className="btn">
-                Sign in
-              </button>
-            </form>
-          </section>
+          <>
+            <section className="card" aria-labelledby="login-heading">
+              <h2 id="login-heading">Sign in to your energy account</h2>
+              {loginError && (
+                <div className="alert" role="alert">
+                  {loginError}
+                </div>
+              )}
+              <form onSubmit={handleLogin}>
+                <div className="field">
+                  <label htmlFor="login-email">Email address</label>
+                  <input
+                    id="login-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="login-password">Password</label>
+                  <input
+                    id="login-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <button type="submit" className="btn">
+                  Sign in
+                </button>
+              </form>
+            </section>
+            {quoteSection}
+          </>
         ) : (
           <>
             <section className="card" aria-labelledby="summary-heading">
@@ -438,6 +728,116 @@ export function App() {
                 </form>
               </section>
             </div>
+
+            <div className="grid-two">
+              <section className="card" aria-labelledby="usage-heading">
+                <h2 id="usage-heading">Smart meter usage analytics</h2>
+                <div className="tab-row" role="group" aria-label="Usage granularity">
+                  {(['day', 'week', 'month'] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className="tab-btn"
+                      aria-pressed={usageGranularity === g}
+                      onClick={() => {
+                        setUsageGranularity(g);
+                        void loadUsage(session, g);
+                      }}
+                    >
+                      {g === 'day' ? 'Day' : g === 'week' ? 'Week' : 'Month'}
+                    </button>
+                  ))}
+                </div>
+                {usage && (
+                  <div data-testid="usage-summary">
+                    <p>
+                      Total ({usage.granularity}): <strong>{usage.totalKwh} kWh</strong> ·{' '}
+                      <strong>{formatGbp(usage.totalCostPence)}</strong>
+                    </p>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Period</th>
+                            <th>kWh</th>
+                            <th>Cost</th>
+                            <th>Relative</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {usage.buckets.map((b) => (
+                            <tr key={b.periodLabel}>
+                              <td>{b.periodLabel}</td>
+                              <td>{b.kwh} kWh</td>
+                              <td>{formatGbp(b.costPence)}</td>
+                              <td>
+                                <div className="usage-bar-track" aria-hidden="true">
+                                  <div
+                                    className="usage-bar-fill"
+                                    style={{ width: `${Math.round((b.kwh / maxBucketKwh) * 100)}%` }}
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="card" aria-labelledby="dd-heading">
+                <h2 id="dd-heading">Monthly Direct Debit</h2>
+                {directDebit && (
+                  <p data-testid="dd-current">
+                    Current: <strong>{formatGbp(directDebit.monthlyAmountPence)}/month</strong> on day{' '}
+                    <strong>{directDebit.collectionDay}</strong> (recommended:{' '}
+                    {formatGbp(directDebit.recommendedAmountPence)}/month).
+                  </p>
+                )}
+                {ddStatus && (
+                  <div className="status-banner" role="status">
+                    {ddStatus}
+                  </div>
+                )}
+                {ddError && (
+                  <div className="alert" role="alert">
+                    {ddError}
+                  </div>
+                )}
+                <form onSubmit={handleUpdateDirectDebit}>
+                  <div className="field">
+                    <label htmlFor="dd-amount">Monthly Direct Debit (£)</label>
+                    <input
+                      id="dd-amount"
+                      type="number"
+                      step="0.01"
+                      value={ddPounds}
+                      onChange={(e) => setDdPounds(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="dd-day">Collection day (1–28)</label>
+                    <input
+                      id="dd-day"
+                      type="number"
+                      min="1"
+                      max="28"
+                      value={ddDay}
+                      onChange={(e) => setDdDay(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <button type="submit" className="btn">
+                    Update Direct Debit
+                  </button>
+                </form>
+              </section>
+            </div>
+
+            {quoteSection}
 
             <section className="card" aria-labelledby="statements-heading">
               <h2 id="statements-heading">Billing statements</h2>

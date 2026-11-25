@@ -9,10 +9,15 @@ public sealed class EnergyAccountState
     public required string Email { get; init; }
     public required string Password { get; init; }
     public required string CustomerName { get; init; }
-    public required string TariffName { get; init; }
-    public required int UnitRatePence { get; init; }
-    public required int StandingChargePencePerDay { get; init; }
+    public required string TariffName { get; set; }
+    public required int UnitRatePence { get; set; }
+    public required int StandingChargePencePerDay { get; set; }
+    public required bool HasSmartMeter { get; init; }
     public int BalancePence { get; set; }
+    public int DirectDebitAmountPence { get; set; }
+    public int DirectDebitCollectionDay { get; set; }
+    public int DirectDebitRecommendedPence { get; init; }
+    public DateTimeOffset DirectDebitUpdatedAtUtc { get; set; }
     public List<MeterReading> Readings { get; } = [];
     public List<Statement> Statements { get; } = [];
     public List<PaymentReceipt> Payments { get; } = [];
@@ -53,7 +58,12 @@ public sealed class EnergyStore
                 TariffName = "100% Renewable Fixed 12M",
                 UnitRatePence = 24,
                 StandingChargePencePerDay = 60,
-                BalancePence = 4500
+                HasSmartMeter = true,
+                BalancePence = 4500,
+                DirectDebitAmountPence = 8500,
+                DirectDebitCollectionDay = 1,
+                DirectDebitRecommendedPence = 9000,
+                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 1, 8, 0, 0, TimeSpan.Zero)
             };
             alice.Readings.Add(new MeterReading(
                 "RD-001",
@@ -85,10 +95,15 @@ public sealed class EnergyStore
                 Email = "bob.wind@example.uk",
                 Password = "WindPower!2026",
                 CustomerName = "Bob Wind",
-                TariffName = "Smart EV Renewable",
-                UnitRatePence = 22,
-                StandingChargePencePerDay = 58,
-                BalancePence = 1200
+                TariffName = "100% Renewable Fixed 12M",
+                UnitRatePence = 24,
+                StandingChargePencePerDay = 60,
+                HasSmartMeter = false,
+                BalancePence = 1200,
+                DirectDebitAmountPence = 6500,
+                DirectDebitCollectionDay = 15,
+                DirectDebitRecommendedPence = 6800,
+                DirectDebitUpdatedAtUtc = new DateTimeOffset(2026, 10, 15, 8, 0, 0, TimeSpan.Zero)
             };
             bob.Readings.Add(new MeterReading(
                 "RD-003",
@@ -336,6 +351,164 @@ public sealed class EnergyStore
             }
 
             return (receipt, null);
+        }
+    }
+
+    public (AccountSummary? Account, DomainError? Error) SwitchTariff(string accountId, TariffSwitchRequest request)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
+            }
+
+            var tariff = QuoteCalculator.LookupTariff(request.TariffCode);
+            if (tariff is null)
+            {
+                return (null, new DomainError(422, "Unknown tariff code", $"Tariff '{request.TariffCode}' is not available.", "INVALID_TARIFF_CODE"));
+            }
+
+            if (tariff.Value.RequiresSmartMeter && !account.HasSmartMeter)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Smart meter required",
+                    $"Tariff '{tariff.Value.Name}' requires an active smart meter.",
+                    "SMART_METER_REQUIRED"));
+            }
+
+            account.TariffName = tariff.Value.Name;
+            account.UnitRatePence = tariff.Value.UnitRatePence;
+            account.StandingChargePencePerDay = tariff.Value.StandingChargePencePerDay;
+
+            return (new AccountSummary(
+                account.AccountId,
+                account.CustomerName,
+                account.TariffName,
+                account.UnitRatePence,
+                account.StandingChargePencePerDay,
+                account.BalancePence), null);
+        }
+    }
+
+    public (UsageAnalyticsResponse? Usage, DomainError? Error) GetUsageAnalytics(string accountId, string granularity)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
+            }
+
+            var mode = string.IsNullOrWhiteSpace(granularity) ? "day" : granularity.Trim().ToLowerInvariant();
+            (string Label, int Kwh)[] rawBuckets = mode switch
+            {
+                "day" =>
+                [
+                    ("00:00-04:00", 2),
+                    ("04:00-08:00", 3),
+                    ("08:00-12:00", 4),
+                    ("12:00-16:00", 3),
+                    ("16:00-20:00", 6),
+                    ("20:00-24:00", 2)
+                ],
+                "week" =>
+                [
+                    ("Mon", 18),
+                    ("Tue", 21),
+                    ("Wed", 19),
+                    ("Thu", 22),
+                    ("Fri", 20),
+                    ("Sat", 25),
+                    ("Sun", 24)
+                ],
+                "month" =>
+                [
+                    ("Week 1", 142),
+                    ("Week 2", 155),
+                    ("Week 3", 148),
+                    ("Week 4", 160)
+                ],
+                _ => []
+            };
+
+            if (rawBuckets.Length == 0)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Invalid usage granularity",
+                    "Granularity must be 'day', 'week', or 'month'.",
+                    "INVALID_GRANULARITY"));
+            }
+
+            var buckets = rawBuckets
+                .Select(b => new UsageBucket(b.Label, b.Kwh, b.Kwh * account.UnitRatePence))
+                .ToList();
+
+            var totalKwh = buckets.Sum(b => b.Kwh);
+            var totalCostPence = buckets.Sum(b => b.CostPence);
+            return (new UsageAnalyticsResponse(account.AccountId, mode, totalKwh, totalCostPence, buckets), null);
+        }
+    }
+
+    public DirectDebitArrangement? GetDirectDebit(string accountId)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return null;
+            }
+
+            return new DirectDebitArrangement(
+                account.AccountId,
+                account.DirectDebitAmountPence,
+                account.DirectDebitCollectionDay,
+                account.DirectDebitRecommendedPence,
+                account.DirectDebitUpdatedAtUtc);
+        }
+    }
+
+    public (DirectDebitArrangement? Arrangement, DomainError? Error) UpdateDirectDebit(
+        string accountId,
+        UpdateDirectDebitRequest request)
+    {
+        lock (_lock)
+        {
+            if (!_accounts.TryGetValue(accountId, out var account))
+            {
+                return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
+            }
+
+            if (request.MonthlyAmountPence < 1000 || request.MonthlyAmountPence > 100_000)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Invalid Direct Debit amount",
+                    "Monthly Direct Debit must be between £10.00 (1000p) and £1,000.00 (100000p).",
+                    "INVALID_DIRECT_DEBIT_AMOUNT"));
+            }
+
+            if (request.CollectionDay < 1 || request.CollectionDay > 28)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Invalid collection day",
+                    "Direct Debit collection day must be between 1 and 28.",
+                    "INVALID_COLLECTION_DAY"));
+            }
+
+            account.DirectDebitAmountPence = request.MonthlyAmountPence;
+            account.DirectDebitCollectionDay = request.CollectionDay;
+            account.DirectDebitUpdatedAtUtc = DateTimeOffset.UtcNow;
+
+            return (new DirectDebitArrangement(
+                account.AccountId,
+                account.DirectDebitAmountPence,
+                account.DirectDebitCollectionDay,
+                account.DirectDebitRecommendedPence,
+                account.DirectDebitUpdatedAtUtc), null);
         }
     }
 }

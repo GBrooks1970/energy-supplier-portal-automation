@@ -41,6 +41,27 @@ export class PortalPage {
     await this.page.getByRole('button', { name: 'Pay now' }).click();
   }
 
+  async calculateQuote(options: {
+    postcode: string;
+    meterType: 'standard' | 'economy7' | 'smart';
+    annualKwh: string;
+  }): Promise<void> {
+    await this.page.getByLabel('UK Postcode').fill(options.postcode);
+    await this.page.getByLabel('Meter type').selectOption(options.meterType);
+    await this.page.getByLabel('Estimated annual electricity (kWh)').fill(options.annualKwh);
+    await this.page.getByRole('button', { name: 'Calculate quotes' }).click();
+  }
+
+  async selectUsageGranularity(granularity: 'Day' | 'Week' | 'Month'): Promise<void> {
+    await this.page.getByRole('button', { name: granularity, exact: true }).click();
+  }
+
+  async updateDirectDebit(monthlyPounds: string, collectionDay: string): Promise<void> {
+    await this.page.getByLabel('Monthly Direct Debit (£)').fill(monthlyPounds);
+    await this.page.getByLabel('Collection day (1–28)').fill(collectionDay);
+    await this.page.getByRole('button', { name: 'Update Direct Debit' }).click();
+  }
+
   balanceLocator() {
     return this.page.getByTestId('current-balance');
   }

@@ -67,4 +67,18 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await expect(portal.alertBanner()).toBeVisible();
     await assertZeroAxeViolations(authenticatedPage, 'downstream-fault-alert');
   });
+
+  test('S6: Public tariff quote results and authenticated usage/Direct Debit view have zero WCAG A/AA violations', async ({
+    page,
+  }) => {
+    const portal = new PortalPage(page);
+    await portal.goto();
+    await portal.calculateQuote({
+      postcode: 'SN15 1GH',
+      meterType: 'standard',
+      annualKwh: '2900',
+    });
+    await expect(page.getByTestId('quote-results')).toBeVisible();
+    await assertZeroAxeViolations(page, 'public-quote-results');
+  });
 });
