@@ -1,15 +1,15 @@
 ---
 version: 1
 created: 2026-12-15T20:24Z
-updated: 2026-12-16T18:51Z
+updated: 2026-12-16T18:52Z
 project: energy-supplier-portal-automation
 type: implementation-plan
 item: ESP-MAINT-01
-status: approved
+status: in-progress
 approved: "2026-12-16"
 approved-by: Gary Brooks
 merge-authority: owner
-delivered: pending
+delivered: in-progress
 language: en-GB
 ---
 

@@ -1,12 +1,21 @@
 openapi: 3.1.0
 info:
   title: UK Renewable Energy Supplier Portal API
-  version: 0.1.0
-  summary: Contract-first API for the Energy Supplier Portal SUT (Phase 0 / MVP)
+  version: 1.0.0
+  summary: Contract-first API for the Energy Supplier Portal SUT
   description: |
     Deterministic UK renewable energy supplier API backing the Energy Supplier Portal
     automation showcase. All monetary amounts are represented in integer minor units
     (GBP pence) to eliminate floating-point rounding drift.
+
+    Domain arithmetic policies:
+    - Meter rollover uses dial-tier modulus up to 999999 kWh: previous readings below
+      100000 roll over on a 5-digit dial (modulus 100000); previous readings in
+      100000..999999 roll over on a 6-digit dial (modulus 1000000).
+    - UK 5% domestic VAT on billing statements truncates down to whole pence
+      (`(subtotalPence * 5) / 100`, aligned with HMRC VAT Notice 700 section 17.5).
+    - Indicative monthly quote estimates round half-up to whole pence
+      (`(estimatedAnnualPence + 6) / 12`).
   license:
     name: MIT
     identifier: MIT
@@ -17,7 +26,7 @@ tags:
   - name: System
     description: Service health and readiness checks
   - name: Auth
-    description: Synthetic customer authentication
+    description: Synthetic customer authentication and session revocation
   - name: Accounts
     description: Customer account summaries and tariff metadata
   - name: Readings
@@ -25,7 +34,7 @@ tags:
   - name: Billing
     description: Statements and one-off payments in integer pence
   - name: Quotes
-    description: Public UK renewable tariff quote calculator and tariff switching
+    description: Public UK renewable tariff quote calculator and regional tariff switching
   - name: Usage
     description: Smart meter historic consumption analytics in kWh and pence
   - name: DirectDebit
@@ -41,6 +50,7 @@ paths:
       operationId: getHealth
       summary: Service readiness probe
       description: Returns service status, environment mode, and active fault count.
+      security: []
       responses:
         '200':
           description: Service is healthy and ready to accept requests
@@ -48,14 +58,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
-        '400':
-          $ref: '#/components/responses/ValidationProblem'
   /api/auth/login:
     post:
       tags: [Auth]
       operationId: loginCustomer
       summary: Authenticate a synthetic customer account
       description: Exchanges synthetic customer credentials for a bearer session token.
+      security: []
       requestBody:
         required: true
         content:
@@ -71,12 +80,25 @@ paths:
                 $ref: '#/components/schemas/LoginResponse'
         '401':
           $ref: '#/components/responses/UnauthorizedProblem'
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logoutCustomer
+      summary: Revoke the active bearer session token
+      description: Removes the caller's synthetic bearer token from the active session store.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Session token revoked
+        '401':
+          $ref: '#/components/responses/UnauthorizedProblem'
   /api/accounts/{accountId}:
     get:
       tags: [Accounts]
       operationId: getAccount
       summary: Retrieve customer account summary
-      description: Returns account details, tariff unit/standing rates in pence, and current balance.
+      description: Returns account details, tariff peak/off-peak/standing rates in pence, and current balance.
       security:
         - bearerAuth: []
       parameters:
@@ -94,6 +116,12 @@ paths:
           $ref: '#/components/responses/ForbiddenProblem'
         '404':
           $ref: '#/components/responses/NotFoundProblem'
+        '502':
+          $ref: '#/components/responses/BadGatewayMalformedResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableProblem'
+        '504':
+          $ref: '#/components/responses/GatewayTimeoutProblem'
   /api/accounts/{accountId}/readings:
     get:
       tags: [Readings]
@@ -119,7 +147,7 @@ paths:
       tags: [Readings]
       operationId: submitReading
       summary: Submit a manual meter reading
-      description: Validates and records a manual reading, triggering billing recalculation.
+      description: Validates and records a manual reading (with 5- or 6-digit dial rollover support), triggering integer-pence billing recalculation.
       security:
         - bearerAuth: []
       parameters:
@@ -142,16 +170,22 @@ paths:
           $ref: '#/components/responses/UnauthorizedProblem'
         '403':
           $ref: '#/components/responses/ForbiddenProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '502':
+          $ref: '#/components/responses/BadGatewayMalformedResponse'
         '503':
           $ref: '#/components/responses/ServiceUnavailableProblem'
+        '504':
+          $ref: '#/components/responses/GatewayTimeoutProblem'
   /api/accounts/{accountId}/statements:
     get:
       tags: [Billing]
       operationId: listStatements
       summary: List billing statements for an account
-      description: Returns statements with integer-pence line items and 5% UK domestic VAT.
+      description: Returns statements with integer-pence line items and 5% UK domestic VAT truncated down to whole pence.
       security:
         - bearerAuth: []
       parameters:
@@ -195,8 +229,12 @@ paths:
           $ref: '#/components/responses/UnauthorizedProblem'
         '403':
           $ref: '#/components/responses/ForbiddenProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '502':
+          $ref: '#/components/responses/BadGatewayMalformedResponse'
         '503':
           $ref: '#/components/responses/ServiceUnavailableProblem'
         '504':
@@ -206,7 +244,8 @@ paths:
       tags: [Quotes]
       operationId: calculateQuotes
       summary: Calculate UK renewable tariff quotes for a postcode and usage profile
-      description: Returns deterministic Fixed, Smart EV, and Heat Pump tariff quotes in integer pence.
+      description: Returns deterministic Fixed, Smart EV, and Heat Pump tariff quotes in integer pence with regional standing-charge adjustments.
+      security: []
       requestBody:
         required: true
         content:
@@ -222,14 +261,18 @@ paths:
                 $ref: '#/components/schemas/QuoteResponse'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '502':
+          $ref: '#/components/responses/BadGatewayMalformedResponse'
         '503':
           $ref: '#/components/responses/ServiceUnavailableProblem'
+        '504':
+          $ref: '#/components/responses/GatewayTimeoutProblem'
   /api/accounts/{accountId}/tariff-switch:
     post:
       tags: [Quotes]
       operationId: switchTariff
       summary: Switch an authenticated customer to an eligible tariff
-      description: Updates the customer's active tariff and unit/standing rates atomically.
+      description: Updates the customer's active tariff, peak/off-peak unit rates, and regional standing charge atomically.
       security:
         - bearerAuth: []
       parameters:
@@ -359,7 +402,7 @@ paths:
       tags: [SolarExport]
       operationId: submitSolarExportReading
       summary: Submit quarterly solar generation/export readings with meter photo
-      description: Validates readings and uploaded meter photo (MIME, magic bytes, size) and credits the account balance.
+      description: Validates uploaded meter photo (MIME, magic bytes, size, SHA-256) before checking idempotency and crediting the account balance.
       security:
         - bearerAuth: []
       parameters:
@@ -371,17 +414,21 @@ paths:
           multipart/form-data:
             schema:
               type: object
+              additionalProperties: false
               required: [quarter, generationKwh, exportKwh, meterPhoto]
               properties:
                 quarter:
                   type: string
+                  pattern: '^\d{4}-Q[1-4]$'
                   example: 2026-Q4
                 generationKwh:
                   type: integer
                   minimum: 0
+                  maximum: 999999
                 exportKwh:
                   type: integer
                   minimum: 0
+                  maximum: 999999
                 meterPhoto:
                   type: string
                   format: binary
@@ -396,16 +443,23 @@ paths:
           $ref: '#/components/responses/UnauthorizedProblem'
         '403':
           $ref: '#/components/responses/ForbiddenProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
         '422':
           $ref: '#/components/responses/ValidationProblem'
+        '502':
+          $ref: '#/components/responses/BadGatewayMalformedResponse'
         '503':
           $ref: '#/components/responses/ServiceUnavailableProblem'
+        '504':
+          $ref: '#/components/responses/GatewayTimeoutProblem'
   /api/test/reset:
     post:
       tags: [TestControl]
       operationId: resetTestState
       summary: Reset synthetic accounts and clear faults (local/test only)
-      description: Deterministically re-seeds synthetic accounts and clears injected faults. Refused on non-local hosts.
+      description: Deterministically re-seeds synthetic accounts and clears injected faults. Refused on non-local hosts, non-loopback Origin headers, or Production.
+      security: []
       responses:
         '200':
           description: State reset succeeded
@@ -420,7 +474,8 @@ paths:
       tags: [TestControl]
       operationId: listFaults
       summary: List active fault injection rules (local/test only)
-      description: Returns currently configured downstream fault injection rules. Refused on non-local hosts.
+      description: Returns currently configured downstream fault injection rules. Refused on non-local hosts, non-loopback Origin headers, or Production.
+      security: []
       responses:
         '200':
           description: Active fault rules
@@ -434,7 +489,8 @@ paths:
       tags: [TestControl]
       operationId: configureFault
       summary: Configure a downstream fault injection rule (local/test only)
-      description: Injects deterministic 503, timeout, or malformed responses for a target boundary. Refused on non-local hosts.
+      description: Injects deterministic 503, 504 timeout, or 502 truncated malformed-JSON responses for a target boundary. Refused on non-local hosts, non-loopback Origin headers, or Production.
+      security: []
       requestBody:
         required: true
         content:
@@ -456,7 +512,8 @@ paths:
       tags: [TestControl]
       operationId: clearFaults
       summary: Clear all active fault injection rules (local/test only)
-      description: Removes all configured downstream fault rules. Refused on non-local hosts.
+      description: Removes all configured downstream fault rules. Refused on non-local hosts, non-loopback Origin headers, or Production.
+      security: []
       responses:
         '200':
           description: All fault rules cleared
@@ -485,7 +542,7 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Client-generated idempotency key preventing duplicate mutations on retry
+      description: Client-generated idempotency key preventing duplicate mutations on retry; reusing a key with a different payload returns 409 Conflict
       schema:
         type: string
         minLength: 1
@@ -498,7 +555,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     ForbiddenProblem:
-      description: Action forbidden for caller or non-local host
+      description: Action forbidden for caller, non-local host, or non-loopback Origin
       content:
         application/problem+json:
           schema:
@@ -509,12 +566,25 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    ConflictProblem:
+      description: Idempotency key reused with a conflicting request payload
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     ValidationProblem:
       description: Domain validation error
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
+    BadGatewayMalformedResponse:
+      description: Downstream dependency returned truncated, unparseable JSON bytes
+      content:
+        application/json:
+          schema:
+            type: string
+            example: '{malformed-json-truncated'
     ServiceUnavailableProblem:
       description: Downstream dependency temporarily unavailable
       content:
@@ -530,6 +600,7 @@ components:
   schemas:
     HealthResponse:
       type: object
+      additionalProperties: false
       required: [status, service, environment, activeFaults, utcTime]
       properties:
         status:
@@ -549,6 +620,7 @@ components:
           format: date-time
     LoginRequest:
       type: object
+      additionalProperties: false
       required: [email, password]
       properties:
         email:
@@ -559,6 +631,7 @@ components:
           minLength: 1
     LoginResponse:
       type: object
+      additionalProperties: false
       required: [token, accountId, customerName]
       properties:
         token:
@@ -569,11 +642,13 @@ components:
           type: string
     AccountSummary:
       type: object
+      additionalProperties: false
       required:
         - accountId
         - customerName
         - tariffName
         - unitRatePence
+        - offPeakRatePence
         - standingChargePencePerDay
         - balancePence
       properties:
@@ -586,6 +661,9 @@ components:
         unitRatePence:
           type: integer
           minimum: 1
+        offPeakRatePence:
+          type: integer
+          minimum: 1
         standingChargePencePerDay:
           type: integer
           minimum: 0
@@ -593,6 +671,7 @@ components:
           type: integer
     SubmitReadingRequest:
       type: object
+      additionalProperties: false
       required: [fuel, valueKwh, readingDate]
       properties:
         fuel:
@@ -608,8 +687,10 @@ components:
         isRollover:
           type: boolean
           default: false
+          description: Set true when a 5-digit (< 100000) or 6-digit (100000..999999) meter dial rolls over past zero
     MeterReading:
       type: object
+      additionalProperties: false
       required: [readingId, accountId, fuel, valueKwh, readingDate, submittedAtUtc]
       properties:
         readingId:
@@ -621,6 +702,8 @@ components:
           enum: [electricity, gas]
         valueKwh:
           type: integer
+          minimum: 0
+          maximum: 999999
         readingDate:
           type: string
           format: date
@@ -629,6 +712,7 @@ components:
           format: date-time
     ReadingListResponse:
       type: object
+      additionalProperties: false
       required: [accountId, readings]
       properties:
         accountId:
@@ -639,6 +723,7 @@ components:
             $ref: '#/components/schemas/MeterReading'
     Statement:
       type: object
+      additionalProperties: false
       required:
         - statementId
         - accountId
@@ -665,6 +750,7 @@ components:
         vatPence:
           type: integer
           minimum: 0
+          description: UK 5% domestic VAT truncated down to whole pence ((subtotalPence * 5) / 100)
         totalPence:
           type: integer
           minimum: 0
@@ -673,6 +759,7 @@ components:
           format: date-time
     StatementListResponse:
       type: object
+      additionalProperties: false
       required: [accountId, balancePence, statements]
       properties:
         accountId:
@@ -685,6 +772,7 @@ components:
             $ref: '#/components/schemas/Statement'
     SubmitPaymentRequest:
       type: object
+      additionalProperties: false
       required: [amountPence, paymentToken]
       properties:
         amountPence:
@@ -696,6 +784,7 @@ components:
           minLength: 4
     PaymentReceipt:
       type: object
+      additionalProperties: false
       required: [paymentId, accountId, amountPence, newBalancePence, processedAtUtc]
       properties:
         paymentId:
@@ -725,10 +814,11 @@ components:
           maximum: 10000
           default: 0
         remainingHits:
-          type: integer
+          type: [integer, 'null']
           minimum: 1
           description: Optional hit count after which the fault automatically clears
     FaultRule:
+      unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/FaultRuleRequest'
         - type: object
@@ -739,6 +829,7 @@ components:
               format: date-time
     FaultListResponse:
       type: object
+      additionalProperties: false
       required: [faults]
       properties:
         faults:
@@ -747,6 +838,7 @@ components:
             $ref: '#/components/schemas/FaultRule'
     TestControlResponse:
       type: object
+      additionalProperties: false
       required: [status, message]
       properties:
         status:
@@ -756,6 +848,7 @@ components:
           type: string
     ProblemDetails:
       type: object
+      additionalProperties: false
       required: [type, title, status]
       properties:
         type:
@@ -766,10 +859,15 @@ components:
           type: integer
         detail:
           type: string
+        instance:
+          type: string
         errorCode:
+          type: string
+        target:
           type: string
     QuoteRequest:
       type: object
+      additionalProperties: false
       required: [postcode, meterType, annualElectricityKwh]
       properties:
         postcode:
@@ -782,14 +880,9 @@ components:
           type: integer
           minimum: 500
           maximum: 50000
-        hasEv:
-          type: boolean
-          default: false
-        hasHeatPump:
-          type: boolean
-          default: false
     TariffQuote:
       type: object
+      additionalProperties: false
       required:
         - tariffCode
         - tariffName
@@ -816,6 +909,7 @@ components:
           type: integer
         estimatedMonthlyPence:
           type: integer
+          description: Indicative monthly estimate rounded half-up ((estimatedAnnualPence + 6) / 12)
         requiresSmartMeter:
           type: boolean
         eligible:
@@ -824,6 +918,7 @@ components:
           type: [string, 'null']
     QuoteResponse:
       type: object
+      additionalProperties: false
       required: [postcode, region, meterType, annualElectricityKwh, quotes]
       properties:
         postcode:
@@ -841,13 +936,19 @@ components:
             $ref: '#/components/schemas/TariffQuote'
     TariffSwitchRequest:
       type: object
+      additionalProperties: false
       required: [tariffCode]
       properties:
         tariffCode:
           type: string
           enum: [RENEWABLE_FIXED_12M, SMART_EV_RENEWABLE, HEAT_PUMP_RENEWABLE]
+        postcode:
+          type: string
+          example: SN15 1GH
+          description: Optional UK postcode overriding the customer's stored postcode for regional standing-charge calculation
     UsageBucket:
       type: object
+      additionalProperties: false
       required: [periodLabel, kwh, costPence]
       properties:
         periodLabel:
@@ -860,6 +961,7 @@ components:
           minimum: 0
     UsageAnalyticsResponse:
       type: object
+      additionalProperties: false
       required: [accountId, granularity, totalKwh, totalCostPence, buckets]
       properties:
         accountId:
@@ -877,6 +979,7 @@ components:
             $ref: '#/components/schemas/UsageBucket'
     DirectDebitArrangement:
       type: object
+      additionalProperties: false
       required: [accountId, monthlyAmountPence, collectionDay, recommendedAmountPence, updatedAtUtc]
       properties:
         accountId:
@@ -894,6 +997,7 @@ components:
           format: date-time
     UpdateDirectDebitRequest:
       type: object
+      additionalProperties: false
       required: [monthlyAmountPence, collectionDay]
       properties:
         monthlyAmountPence:
@@ -906,6 +1010,7 @@ components:
           maximum: 28
     SolarExportSubmission:
       type: object
+      additionalProperties: false
       required:
         - submissionId
         - accountId
@@ -930,20 +1035,30 @@ components:
           type: string
         quarter:
           type: string
+          pattern: '^\d{4}-Q[1-4]$'
         generationKwh:
           type: integer
+          minimum: 0
+          maximum: 999999
         exportKwh:
           type: integer
+          minimum: 0
+          maximum: 999999
         generationDeltaKwh:
           type: integer
+          minimum: 0
         exportDeltaKwh:
           type: integer
+          minimum: 0
         generationPaymentPence:
           type: integer
+          minimum: 0
         exportPaymentPence:
           type: integer
+          minimum: 0
         totalCreditPence:
           type: integer
+          minimum: 0
         newBalancePence:
           type: integer
         photoFileName:
@@ -952,13 +1067,16 @@ components:
           type: string
         photoSizeBytes:
           type: integer
+          minimum: 1
         photoSha256:
           type: string
+          pattern: '^[a-f0-9]{64}$'
         submittedAtUtc:
           type: string
           format: date-time
     SolarExportSummary:
       type: object
+      additionalProperties: false
       required:
         - accountId
         - fitReference
@@ -975,14 +1093,21 @@ components:
           type: string
         generationRatePencePerKwh:
           type: integer
+          minimum: 0
         exportRatePencePerKwh:
           type: integer
+          minimum: 0
         totalExportCreditPence:
           type: integer
+          minimum: 0
         lastGenerationKwh:
           type: integer
+          minimum: 0
+          maximum: 999999
         lastExportKwh:
           type: integer
+          minimum: 0
+          maximum: 999999
         submissions:
           type: array
           items:

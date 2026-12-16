@@ -2,4 +2,3 @@ extends:
   - recommended
 rules:
   no-unused-components: warn
-  security-defined: off
