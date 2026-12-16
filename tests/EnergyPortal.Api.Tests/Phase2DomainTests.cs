@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
@@ -14,7 +13,7 @@ public sealed class Phase2DomainTests : IClassFixture<WebApplicationFactory<Prog
 
     public Phase2DomainTests(WebApplicationFactory<Program> factory)
     {
-        _factory = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        _factory = TestFactoryHelper.WithTestingClock(factory);
     }
 
     private async Task<(HttpClient Client, string AccountId)> LoginAsync(string email, string password)
@@ -34,7 +33,7 @@ public sealed class Phase2DomainTests : IClassFixture<WebApplicationFactory<Prog
     {
         using var client = _factory.CreateClient();
 
-        var smartRes = await client.PostAsJsonAsync("/api/quotes", new QuoteRequest("sn151gh", "smart", 3200, HasEv: true));
+        var smartRes = await client.PostAsJsonAsync("/api/quotes", new QuoteRequest("sn151gh", "smart", 3200));
         Assert.Equal(HttpStatusCode.OK, smartRes.StatusCode);
         var smartPayload = await smartRes.Content.ReadFromJsonAsync<QuoteResponse>();
         Assert.NotNull(smartPayload);
@@ -62,17 +61,44 @@ public sealed class Phase2DomainTests : IClassFixture<WebApplicationFactory<Prog
     }
 
     [Fact]
-    public async Task TariffSwitch_AllowsSmartCustomerAndRejectsNonSmartCustomer()
+    public async Task TariffSwitch_PreservesRegionalStandingChargeOffPeakRateAndSmartEligibility()
     {
         var (aliceClient, aliceId) = await LoginAsync("alice.green@example.uk", "GreenEnergy!2026");
         using (aliceClient)
         {
-            var switchRes = await aliceClient.PostAsJsonAsync(
+            // South West postcode SN15 1GH adds +2p standing charge (58 + 2 = 60p/day) and 9p/kWh off-peak
+            var swQuoteRes = await aliceClient.PostAsJsonAsync("/api/quotes", new QuoteRequest("SN15 1GH", "smart", 3200));
+            var swQuote = (await swQuoteRes.Content.ReadFromJsonAsync<QuoteResponse>())!
+                .Quotes.Single(q => q.TariffCode == "SMART_EV_RENEWABLE");
+
+            var switchSw = await aliceClient.PostAsJsonAsync(
                 $"/api/accounts/{aliceId}/tariff-switch",
-                new TariffSwitchRequest("SMART_EV_RENEWABLE"));
-            Assert.Equal(HttpStatusCode.OK, switchRes.StatusCode);
-            var updated = await switchRes.Content.ReadFromJsonAsync<AccountSummary>();
-            Assert.Equal("Smart EV Renewable", updated!.TariffName);
+                new TariffSwitchRequest("SMART_EV_RENEWABLE", Postcode: "SN15 1GH"));
+            Assert.Equal(HttpStatusCode.OK, switchSw.StatusCode);
+            var updatedSw = await switchSw.Content.ReadFromJsonAsync<AccountSummary>();
+            Assert.NotNull(updatedSw);
+            Assert.Equal("Smart EV Renewable", updatedSw.TariffName);
+            Assert.Equal(swQuote.UnitRatePence, updatedSw.UnitRatePence);
+            Assert.Equal(swQuote.OffPeakRatePence, updatedSw.OffPeakRatePence);
+            Assert.Equal(60, updatedSw.StandingChargePencePerDay);
+            Assert.Equal(swQuote.StandingChargePencePerDay, updatedSw.StandingChargePencePerDay);
+
+            // London postcode SW1A 1AA subtracts 3p standing charge (58 - 3 = 55p/day)
+            var switchLondon = await aliceClient.PostAsJsonAsync(
+                $"/api/accounts/{aliceId}/tariff-switch",
+                new TariffSwitchRequest("SMART_EV_RENEWABLE", Postcode: "SW1A 1AA"));
+            Assert.Equal(HttpStatusCode.OK, switchLondon.StatusCode);
+            var updatedLondon = await switchLondon.Content.ReadFromJsonAsync<AccountSummary>();
+            Assert.Equal(55, updatedLondon!.StandingChargePencePerDay);
+            Assert.Equal(9, updatedLondon.OffPeakRatePence);
+
+            // Invalid postcode rejected with 422 INVALID_POSTCODE
+            var badPostcode = await aliceClient.PostAsJsonAsync(
+                $"/api/accounts/{aliceId}/tariff-switch",
+                new TariffSwitchRequest("RENEWABLE_FIXED_12M", Postcode: "NOT-VALID"));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, badPostcode.StatusCode);
+            using var errDoc = JsonDocument.Parse(await badPostcode.Content.ReadAsStringAsync());
+            Assert.Equal("INVALID_POSTCODE", errDoc.RootElement.GetProperty("errorCode").GetString());
         }
 
         var (bobClient, bobId) = await LoginAsync("bob.wind@example.uk", "WindPower!2026");
