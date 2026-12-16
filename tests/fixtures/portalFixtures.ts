@@ -1,4 +1,7 @@
 import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { ALICE_CREDENTIALS, BOB_CREDENTIALS, TEST_READING_DATE } from './testData';
+
+export { ALICE_CREDENTIALS, BOB_CREDENTIALS, TEST_READING_DATE };
 
 export interface CustomerSession {
   token: string;
@@ -22,14 +25,19 @@ interface PortalFixtures {
   customerSession: CustomerSession;
   authedRequest: APIRequestContext;
   authenticatedPage: Page;
+  readOnlySession: CustomerSession;
+  readOnlyAuthedRequest: APIRequestContext;
+  readOnlyAuthenticatedPage: Page;
   faultController: FaultController;
 }
 
-export const ALICE_CREDENTIALS = {
-  email: 'alice.green@example.uk',
-  password: 'GreenEnergy!2026',
-  accountId: 'GE-100001',
-};
+async function waitForDashboardHydrated(page: Page): Promise<void> {
+  await expect(page.getByRole('heading', { name: /Account overview/i })).toBeVisible();
+  await expect(page.getByTestId('current-balance')).not.toHaveText('Unavailable');
+  await expect(page.getByTestId('usage-summary')).toBeVisible();
+  await expect(page.getByTestId('dd-current')).toBeVisible();
+  await expect(page.getByTestId('solar-summary')).toBeVisible();
+}
 
 export const test = base.extend<PortalFixtures>({
   faultController: async ({ request }, use) => {
@@ -78,7 +86,44 @@ export const test = base.extend<PortalFixtures>({
       window.localStorage.setItem('energy_portal_session', JSON.stringify(session));
     }, customerSession);
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: /Account overview/i })).toBeVisible();
+    await waitForDashboardHydrated(page);
+    await use(page);
+  },
+
+  // Read-only fixtures authenticate without ever calling POST /api/test/reset,
+  // making @smoke safe against non-Testing / read-only environments.
+  readOnlySession: async ({ request }, use) => {
+    const loginRes = await request.post('/api/auth/login', {
+      data: {
+        email: ALICE_CREDENTIALS.email,
+        password: ALICE_CREDENTIALS.password,
+      },
+    });
+    expect(loginRes.status()).toBe(200);
+    const session = (await loginRes.json()) as CustomerSession;
+    await use(session);
+    await request.post('/api/auth/logout', {
+      headers: { Authorization: `Bearer ${session.token}` },
+    });
+  },
+
+  readOnlyAuthedRequest: async ({ playwright, baseURL, readOnlySession }, use) => {
+    const context = await playwright.request.newContext({
+      baseURL,
+      extraHTTPHeaders: {
+        Authorization: `Bearer ${readOnlySession.token}`,
+      },
+    });
+    await use(context);
+    await context.dispose();
+  },
+
+  readOnlyAuthenticatedPage: async ({ page, readOnlySession }, use) => {
+    await page.addInitScript((session) => {
+      window.localStorage.setItem('energy_portal_session', JSON.stringify(session));
+    }, readOnlySession);
+    await page.goto('/');
+    await waitForDashboardHydrated(page);
     await use(page);
   },
 });

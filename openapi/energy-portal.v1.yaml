@@ -818,6 +818,7 @@ components:
           minimum: 1
           description: Optional hit count after which the fault automatically clears
     FaultRule:
+      type: object
       unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/FaultRuleRequest'

@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
-import { test, expect } from '../fixtures/portalFixtures';
+import { test, expect, TEST_READING_DATE } from '../fixtures/portalFixtures';
+import { VALID_PNG } from '../fixtures/testData';
 import { PortalPage } from '../pages/PortalPage';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
@@ -30,9 +31,9 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await portal.submitReading({
       fuel: 'electricity',
       valueKwh: '11000',
-      readingDate: '2026-11-24',
+      readingDate: TEST_READING_DATE,
     });
-    await expect(portal.alertBanner()).toBeVisible();
+    await expect(portal.sectionAlert(/Submit a meter reading/i)).toBeVisible();
     await assertZeroAxeViolations(authenticatedPage, 'reading-validation-error');
   });
 
@@ -43,9 +44,9 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await portal.submitReading({
       fuel: 'electricity',
       valueKwh: '12100',
-      readingDate: '2026-11-24',
+      readingDate: TEST_READING_DATE,
     });
-    await expect(portal.statusBanner()).toBeVisible();
+    await expect(portal.sectionStatus(/Submit a meter reading/i)).toBeVisible();
     await assertZeroAxeViolations(authenticatedPage, 'reading-success');
   });
 
@@ -62,15 +63,13 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await portal.submitReading({
       fuel: 'electricity',
       valueKwh: '12100',
-      readingDate: '2026-11-24',
+      readingDate: TEST_READING_DATE,
     });
-    await expect(portal.alertBanner()).toBeVisible();
+    await expect(portal.sectionAlert(/Submit a meter reading/i)).toBeVisible();
     await assertZeroAxeViolations(authenticatedPage, 'downstream-fault-alert');
   });
 
-  test('S6: Public tariff quote results and authenticated usage/Direct Debit view have zero WCAG A/AA violations', async ({
-    page,
-  }) => {
+  test('S6: Public tariff quote results have zero WCAG A/AA violations', async ({ page }) => {
     const portal = new PortalPage(page);
     await portal.goto();
     await portal.calculateQuote({
@@ -82,7 +81,7 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
     await assertZeroAxeViolations(page, 'public-quote-results');
   });
 
-  test('S7: Solar Export FiT submission and invalid photo alert have zero WCAG A/AA violations', async ({
+  test('S7: Solar Export invalid photo alert has zero WCAG A/AA violations', async ({
     authenticatedPage,
   }) => {
     const portal = new PortalPage(authenticatedPage);
@@ -96,7 +95,33 @@ test.describe('Accessibility (WCAG 2.0/2.1 A & AA — zero waivers)', () => {
         buffer: Buffer.from('not a real png'),
       },
     });
-    await expect(portal.alertBanner()).toBeVisible();
+    await expect(portal.sectionAlert(/Solar export/i)).toBeVisible();
     await assertZeroAxeViolations(authenticatedPage, 'solar-invalid-photo-alert');
+  });
+
+  test('S8: Authenticated Solar Export submission table and Direct Debit update have zero WCAG A/AA violations', async ({
+    authenticatedPage,
+  }) => {
+    const portal = new PortalPage(authenticatedPage);
+    await portal.selectUsageGranularity('Week');
+    await expect(authenticatedPage.getByTestId('usage-summary')).toContainText('Total (week):');
+
+    await portal.updateDirectDebit('95.00', '14');
+    await expect(portal.sectionStatus(/Monthly Direct Debit/i)).toBeVisible();
+
+    await portal.submitSolarReading({
+      quarter: '2026-Q4',
+      generationKwh: '4300',
+      exportKwh: '1950',
+      photo: {
+        name: 'solar-a11y.png',
+        mimeType: 'image/png',
+        buffer: VALID_PNG,
+      },
+    });
+    await expect(portal.sectionStatus(/Solar export/i)).toBeVisible();
+    await expect(authenticatedPage.getByText('solar-a11y.png')).toBeVisible();
+
+    await assertZeroAxeViolations(authenticatedPage, 'solar-submission-table-and-dd');
   });
 });
