@@ -292,3 +292,10 @@ th {
   height: 100%;
   background: var(--brand);
 }
+
+.demo-note {
+  margin-top: 0.9rem;
+  margin-bottom: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
