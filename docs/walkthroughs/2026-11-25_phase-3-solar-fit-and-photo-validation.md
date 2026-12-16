@@ -1,9 +1,11 @@
 # Walkthrough & Session Handover — `energy-supplier-portal-automation` (Phase 3: Solar Export / FiT)
 
 **Date:** 2026-11-25  
-**Worktree:** `d:\_CLAUDE_COWORK\PROJ001\claude-outputs\wt-energy-supplier-phase0`  
-**Standalone Project Repo:** `GBrooks1970/energy-supplier-portal-automation` (private)  
-**Prior Walkthrough Archive:** `docs/walkthroughs/2026-11-24_phases-0-to-2-mvp-and-expansion.md` (preserved unchanged)
+**Worktree:** `<local-worktree>`  
+**Standalone Project Repo:** `GBrooks1970/energy-supplier-portal-automation` (public since 2026-11-28; originally private during Phase 3)  
+**Prior Walkthrough Archive:** `docs/walkthroughs/2026-11-24_phases-0-to-2-mvp-and-expansion.md`
+
+> **Public-hygiene repair note (2026-12-16):** Local Windows workstation drive paths and stale private-visibility labels were redacted under owner decision A4 (2026-12-14) and approved plan `ESP-MAINT-01 v1` (2026-12-16). All original Git provenance, commit SHAs, and empirical verification figures remain unchanged.
 
 ---
 

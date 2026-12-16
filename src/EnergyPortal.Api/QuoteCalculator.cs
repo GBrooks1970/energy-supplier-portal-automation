@@ -9,10 +9,22 @@ public static partial class QuoteCalculator
     [GeneratedRegex(@"^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UkPostcodeRegex();
 
+    public static bool IsValidPostcode(string? rawPostcode)
+    {
+        var trimmed = rawPostcode?.Trim() ?? string.Empty;
+        return UkPostcodeRegex().IsMatch(trimmed);
+    }
+
+    public static string NormalizePostcode(string raw)
+    {
+        var compact = Regex.Replace(raw.Trim().ToUpperInvariant(), @"\s+", "");
+        return compact.Length > 3 ? $"{compact[..^3]} {compact[^3..]}" : compact;
+    }
+
     public static (QuoteResponse? Response, DomainError? Error) Calculate(QuoteRequest request)
     {
         var rawPostcode = request.Postcode?.Trim() ?? string.Empty;
-        if (!UkPostcodeRegex().IsMatch(rawPostcode))
+        if (!IsValidPostcode(rawPostcode))
         {
             return (null, new DomainError(
                 422,
@@ -84,15 +96,28 @@ public static partial class QuoteCalculator
         return (new QuoteResponse(normalized, region, meterType, request.AnnualElectricityKwh, quotes), null);
     }
 
-    public static (string Name, int UnitRatePence, int StandingChargePencePerDay, bool RequiresSmartMeter)? LookupTariff(string tariffCode) =>
-        tariffCode switch
+    public static (string Name, int UnitRatePence, int OffPeakRatePence, int StandingChargePencePerDay, bool RequiresSmartMeter)? LookupTariff(
+        string tariffCode,
+        string? postcode = null)
+    {
+        var standingAdj = !string.IsNullOrWhiteSpace(postcode)
+            ? ResolveRegion(NormalizePostcode(postcode)).StandingAdjustmentPence
+            : 0;
+
+        return tariffCode switch
         {
-            "RENEWABLE_FIXED_12M" => ("100% Renewable Fixed 12M", 24, 60, false),
-            "SMART_EV_RENEWABLE" => ("Smart EV Renewable", 26, 58, true),
-            "HEAT_PUMP_RENEWABLE" => ("Heat Pump Renewable", 25, 58, true),
+            "RENEWABLE_FIXED_12M" => ("100% Renewable Fixed 12M", 24, 24, 60 + standingAdj, false),
+            "SMART_EV_RENEWABLE" => ("Smart EV Renewable", 26, 9, 58 + standingAdj, true),
+            "HEAT_PUMP_RENEWABLE" => ("Heat Pump Renewable", 25, 14, 58 + standingAdj, true),
             _ => null
         };
+    }
 
+    /// <summary>
+    /// Computes indicative annual and monthly tariff quotes.
+    /// Annual UK 5% domestic VAT truncates down to whole pence ((subtotal * 5) / 100),
+    /// matching BillingCalculator; indicative monthly figures round half-up ((annualPence + 6) / 12).
+    /// </summary>
     private static TariffQuote BuildQuote(
         string tariffCode,
         string tariffName,
@@ -105,32 +130,29 @@ public static partial class QuoteCalculator
         bool eligible,
         string? ineligibilityReason)
     {
-        var offPeakKwh = (annualKwh * offPeakSharePercent) / 100;
-        var peakKwh = annualKwh - offPeakKwh;
-        var energyPence = (peakKwh * peakRatePence) + (offPeakKwh * offPeakRatePence);
-        var standingPence = standingChargePencePerDay * DaysPerYear;
-        var subtotal = energyPence + standingPence;
-        var vat = (subtotal * BillingCalculator.UkDomesticVatPercent) / 100;
-        var annualPence = subtotal + vat;
-        var monthlyPence = (annualPence + 6) / 12;
+        checked
+        {
+            var offPeakKwh = (annualKwh * offPeakSharePercent) / 100;
+            var peakKwh = annualKwh - offPeakKwh;
+            var energyPence = (peakKwh * peakRatePence) + (offPeakKwh * offPeakRatePence);
+            var standingPence = standingChargePencePerDay * DaysPerYear;
+            var subtotal = energyPence + standingPence;
+            var vat = (subtotal * BillingCalculator.UkDomesticVatPercent) / 100;
+            var annualPence = subtotal + vat;
+            var monthlyPence = (annualPence + 6) / 12;
 
-        return new TariffQuote(
-            tariffCode,
-            tariffName,
-            peakRatePence,
-            offPeakRatePence,
-            standingChargePencePerDay,
-            annualPence,
-            monthlyPence,
-            requiresSmartMeter,
-            eligible,
-            ineligibilityReason);
-    }
-
-    private static string NormalizePostcode(string raw)
-    {
-        var compact = Regex.Replace(raw.ToUpperInvariant(), @"\s+", "");
-        return compact.Length > 3 ? $"{compact[..^3]} {compact[^3..]}" : compact;
+            return new TariffQuote(
+                tariffCode,
+                tariffName,
+                peakRatePence,
+                offPeakRatePence,
+                standingChargePencePerDay,
+                annualPence,
+                monthlyPence,
+                requiresSmartMeter,
+                eligible,
+                ineligibilityReason);
+        }
     }
 
     private static (string Region, int StandingAdjustmentPence) ResolveRegion(string normalizedPostcode)

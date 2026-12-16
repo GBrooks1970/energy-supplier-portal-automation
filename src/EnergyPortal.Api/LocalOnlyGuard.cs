@@ -37,13 +37,34 @@ public static class LocalOnlyGuard
             return false;
         }
 
+        var origin = context.Request.Headers.Origin.ToString();
+        if (!string.IsNullOrWhiteSpace(origin) && !IsAllowedLoopbackOrigin(origin))
+        {
+            return false;
+        }
+
         return true;
+    }
+
+    public static bool IsAllowedLoopbackOrigin(string origin)
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return AllowedLoopbackHosts.Contains(uri.Host);
     }
 
     public static IResult ForbiddenProblem() =>
         Results.Problem(
             title: "Test control endpoint forbidden",
-            detail: "Test reset and fault-injection endpoints are permitted only on local loopback hosts in Development or Testing environments.",
+            detail: "Test reset and fault-injection endpoints are permitted only on local loopback hosts and origins in Development or Testing environments.",
             statusCode: StatusCodes.Status403Forbidden,
             type: "https://energy-portal.local/problems/test-control-forbidden",
             extensions: new Dictionary<string, object?> { ["errorCode"] = "TEST_CONTROL_FORBIDDEN" });

@@ -21,11 +21,12 @@ export default defineConfig({
     : {
         command: `dotnet run --project src/EnergyPortal.Api/EnergyPortal.Api.csproj --no-launch-profile --urls ${BASE_URL}`,
         url: `${BASE_URL}/health`,
-        reuseExistingServer: !process.env.CI,
+        reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === '1',
         timeout: 30_000,
         env: {
           ...process.env,
           ASPNETCORE_ENVIRONMENT: 'Testing',
+          ENERGY_PORTAL_FIXED_UTC: '2026-11-24T12:00:00Z',
         },
       },
   projects: [

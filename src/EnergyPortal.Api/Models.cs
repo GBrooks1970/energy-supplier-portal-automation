@@ -9,6 +9,7 @@ public sealed record AccountSummary(
     string CustomerName,
     string TariffName,
     int UnitRatePence,
+    int OffPeakRatePence,
     int StandingChargePencePerDay,
     int BalancePence);
 
@@ -55,9 +56,7 @@ public sealed record PaymentReceipt(
 public sealed record QuoteRequest(
     string Postcode,
     string MeterType,
-    int AnnualElectricityKwh,
-    bool HasEv = false,
-    bool HasHeatPump = false);
+    int AnnualElectricityKwh);
 
 public sealed record TariffQuote(
     string TariffCode,
@@ -78,7 +77,7 @@ public sealed record QuoteResponse(
     int AnnualElectricityKwh,
     IReadOnlyList<TariffQuote> Quotes);
 
-public sealed record TariffSwitchRequest(string TariffCode);
+public sealed record TariffSwitchRequest(string TariffCode, string? Postcode = null);
 
 public sealed record UsageBucket(string PeriodLabel, int Kwh, int CostPence);
 

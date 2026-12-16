@@ -5,19 +5,30 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: '10.0.x'
 
       - name: Setup Node 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24'
           cache: 'npm'
@@ -25,16 +36,47 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Restore .NET dependencies
+        run: dotnet restore EnergyPortal.sln
+
+      - name: Run dependency audits (npm + fail-closed NuGet)
+        run: npm run audit:deps
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Lint OpenAPI 3.1 contract
+        run: npm run lint:openapi
+
+      - name: Build React/Vite web portal
+        run: npm run build:web
+
+      - name: Run .NET 10 unit and integration tests
+        run: npm run test:dotnet
+
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run full verification gate
-        run: npm run verify
+      - name: Run Playwright suite (6 projects)
+        run: npm run test:playwright
 
-      - name: Upload Playwright report on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-report
           path: playwright-report/
           retention-days: 14
+          if-no-files-found: warn
+
+      - name: Write verification summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Energy Supplier Portal Verification Summary"
+            echo ""
+            echo "- **Ref:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Job status:** \`${{ job.status }}\`"
+            echo "- **Stages:** \`audit:deps\` -> \`typecheck\` -> \`lint:openapi\` -> \`build:web\` -> \`test:dotnet\` -> \`test:playwright\`"
+          } >> "$GITHUB_STEP_SUMMARY"

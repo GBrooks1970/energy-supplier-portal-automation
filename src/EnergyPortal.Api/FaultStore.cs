@@ -31,8 +31,14 @@ public sealed class FaultStore
         "malformed-json"
     };
 
+    private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, FaultRule> _rules = new(StringComparer.Ordinal);
     private readonly object _consumeLock = new();
+
+    public FaultStore(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public int ActiveCount => _rules.Count;
 
@@ -66,7 +72,7 @@ public sealed class FaultStore
             request.Mode,
             request.DelayMs,
             request.RemainingHits,
-            DateTimeOffset.UtcNow);
+            _timeProvider.GetUtcNow());
 
         _rules[rule.Target] = rule;
         return (rule, null);
@@ -124,12 +130,10 @@ public sealed class FaultStore
                 statusCode: StatusCodes.Status504GatewayTimeout,
                 type: "https://energy-portal.local/problems/downstream-timeout",
                 extensions: new Dictionary<string, object?> { ["errorCode"] = "DOWNSTREAM_TIMEOUT", ["target"] = target }),
-            "malformed-json" => Results.Problem(
-                title: "Downstream service returned malformed data",
-                detail: $"Simulated malformed payload from '{target}'.",
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                type: "https://energy-portal.local/problems/downstream-malformed",
-                extensions: new Dictionary<string, object?> { ["errorCode"] = "DOWNSTREAM_MALFORMED", ["target"] = target }),
+            "malformed-json" => Results.Text(
+                content: "{malformed-json-truncated",
+                contentType: "application/json",
+                statusCode: StatusCodes.Status502BadGateway),
             _ => null
         };
     }
