@@ -23,7 +23,8 @@ language: en-GB
             Set status and delivered to in-progress when work starts. On verified delivery use
             implemented and a quoted delivery date, with delivered-by, pull-request and merge-commit
             as applicable. Keep language last. Update updated and the index at each transition.
-            For replacements link supersedes and superseded-by and request approval again.
+            For replacements link supersedes and superseded-by using adjacent filenames.
+            Explain why work stopped, retain earned dates and request fresh approval.
             Once approved, the body is not edited to match the outcome;
             the Outcome section is appended, and a changed plan is a new version (bump `version`, add a
             'Changes in vN' line). Delete this comment from the written plan.
@@ -79,8 +80,10 @@ detail to the work, including security exposure and residual risk where applicab
 
 ## Owner authorisation
 
-[Present the full saved plan and stop. After explicit approval, append the owner's exact
-words, date, identity, version and scope here. Record separate authority for each merge.]
+[Present the full saved plan and stop. Keep the exact approval and identity
+in the owner's private record. After approval quote a project-specific
+summary here with the owner role, UTC date, version, scope and separate
+merge authority. A material revision needs a new decision.]
 
 ## Outcome
 

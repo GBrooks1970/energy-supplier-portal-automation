@@ -91,8 +91,32 @@ All accounts are synthetic in-memory test fixtures seeded by `EnergyStore.cs` (n
 
 ## Development Workflow
 
-1. **Backlog & scope:** Track all open risks, maintenance items, delivered milestones, and parked scope in [docs/backlog.md](docs/backlog.md).
-2. **Design & approval:** Before substantive code, dependency, or CI changes, draft a proportionate implementation plan from [docs/templates/implementation-plan.template.md](docs/templates/implementation-plan.template.md), register it in [docs/implementation-plans/_index.md](docs/implementation-plans/_index.md), and obtain explicit owner approval on that exact plan version before implementation starts.
-3. **Verification gates:** Every change must pass the authoritative gates pinned in [docs/project-contract.md](docs/project-contract.md) (`npm run audit:deps` and `npm run verify`), adhere to [docs/dependency-audit-policy.md](docs/dependency-audit-policy.md), and include negative controls where behaviour or validation is hardened.
-4. **Evidence & records:** Record completed work in an immutable implementation log under `docs/implementation-logs/` and a dated batch walkthrough under `docs/walkthroughs/` with empirical command outputs and commit SHAs.
-5. **Pull requests & merge authority:** Deliver work on a scoped topic branch via pull request with green GitHub Actions (`verify` and `Dependency audit` where applicable). The repository owner reviews and explicitly authorises every merge.
+  - **What governs this change?** Check the [backlog](docs/backlog.md)
+    for open risks, maintenance, delivered milestones and parked scope.
+    Read the [project contract](docs/project-contract.md), the
+    [OpenAPI specification](openapi/energy-portal.v1.yaml) and the
+    [plan index](docs/implementation-plans/_index.md) before acting.
+  - **Does it need a plan?** Record the reason for exempt work such as
+    read-only investigation, planning or routine factual corrections.
+    For substantive changes, including code, dependencies and CI, copy
+    the [template](docs/templates/implementation-plan.template.md) into
+    `docs/implementation-plans/`. Index and present the full proposal.
+    Stop for explicit owner approval of that exact version.
+  - **May work proceed?** Record the owner role, decision date, version,
+    scope and merge authority. Commit the approved plan and index first.
+    Check again on start, resume, each iteration and before delegation.
+    Missing, withdrawn or superseded approval stops work. For a material
+    change, retain the original, link the new version both ways and seek
+    fresh approval.
+  - **What proves delivery?** Every change must pass `npm run audit:deps`
+    and `npm run verify` under the [audit policy](docs/dependency-audit-policy.md).
+    Exercise negative controls for changes to behaviour or validation.
+    Use only an isolated local application for fault injection. Keep
+    `@smoke` read-only and never reset state in that profile.
+
+Submit a scoped draft and inspect `verify` and, when triggered, `Dependency audit`.
+The owner authorises each merge separately. Verify the integrated revision,
+record results and skips in the plan and index, then preserve command output
+and commit IDs in a dated, immutable log under `docs/implementation-logs/`
+and a batch walkthrough under `docs/walkthroughs/`. Update the backlog and
+handover as appropriate.
