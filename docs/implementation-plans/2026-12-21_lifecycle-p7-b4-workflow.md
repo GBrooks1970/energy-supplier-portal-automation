@@ -6,11 +6,11 @@ local-edition-created: 2026-12-21T16:09Z
 project: energy-supplier-portal-automation
 type: implementation-plan
 item: LIFECYCLE-P7-B4
-status: approved
+status: in-progress
 approved: "2026-12-21"
 approved-by: project owner
 merge-authority: owner
-delivered: pending
+delivered: in-progress
 language: en-GB
 ---
 
