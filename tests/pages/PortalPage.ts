@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 export class PortalPage {
   constructor(private readonly page: Page) {}
@@ -11,6 +11,10 @@ export class PortalPage {
     await this.page.getByLabel('Email address').fill(email);
     await this.page.getByLabel('Password').fill(password);
     await this.page.getByRole('button', { name: 'Sign in' }).click();
+  }
+
+  async signOut(): Promise<void> {
+    await this.page.getByRole('button', { name: 'Sign out' }).click();
   }
 
   async submitReading(options: {
@@ -26,7 +30,7 @@ export class PortalPage {
     if (options.readingDate) {
       await this.page.getByLabel('Reading date').fill(options.readingDate);
     }
-    const rollover = this.page.getByLabel('Verified 5-digit meter rollover');
+    const rollover = this.page.getByLabel('Verified meter rollover (5- or 6-digit dial)');
     if (options.isRollover) {
       await rollover.check();
     } else if (await rollover.isChecked()) {
@@ -75,15 +79,29 @@ export class PortalPage {
     await this.page.getByRole('button', { name: 'Submit solar reading' }).click();
   }
 
-  balanceLocator() {
+  section(headingName: string | RegExp): Locator {
+    return this.page.locator('section.card', {
+      has: this.page.getByRole('heading', { name: headingName }),
+    });
+  }
+
+  sectionStatus(headingName: string | RegExp): Locator {
+    return this.section(headingName).getByRole('status');
+  }
+
+  sectionAlert(headingName: string | RegExp): Locator {
+    return this.section(headingName).getByRole('alert');
+  }
+
+  balanceLocator(): Locator {
     return this.page.getByTestId('current-balance');
   }
 
-  statusBanner() {
+  statusBanner(): Locator {
     return this.page.getByRole('status');
   }
 
-  alertBanner() {
+  alertBanner(): Locator {
     return this.page.getByRole('alert');
   }
 

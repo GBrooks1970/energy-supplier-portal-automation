@@ -1,0 +1,7 @@
+# This file instructs Redocly's linter to ignore the rules contained for specific parts of your API.
+# See https://redocly.com/docs/cli/ for more information.
+# Scoped exemption: GET /health is a parameterless readiness probe and cannot emit a 4XX response;
+# operation-4xx-response remains active on every other operation.
+openapi/energy-portal.v1.yaml:
+  operation-4xx-response:
+    - '#/paths/~1health/get/responses'

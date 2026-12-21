@@ -1,9 +1,11 @@
 # Walkthrough & Session Handover — `energy-supplier-portal-automation` (Phases 0–2)
 
 **Date:** 2026-11-24  
-**Worktree:** `d:\_CLAUDE_COWORK\PROJ001\claude-outputs\wt-energy-supplier-phase0`  
-**Standalone Project Repo:** `GBrooks1970/energy-supplier-portal-automation` (private)  
+**Worktree:** `<local-worktree>`  
+**Standalone Project Repo:** `GBrooks1970/energy-supplier-portal-automation` (public since 2026-11-28; originally private during Phases 0–2)  
 **Support-Layer Repo:** `GBrooks1970/test-automation-portfolio`
+
+> **Public-hygiene repair note (2026-12-16):** Local Windows workstation drive paths and stale private-visibility labels were redacted under owner decision A4 (2026-12-14) and approved plan `ESP-MAINT-01 v1` (2026-12-16). All original Git provenance, commit SHAs, and empirical verification figures remain unchanged.
 
 ---
 
@@ -47,9 +49,9 @@
 
 ### Active State
 - **Open PR:** `GBrooks1970/energy-supplier-portal-automation#1` (`feat/phase2-quotes-usage-dd` @ `2cfbb65`) — wait for GitHub Actions `verify` check to go green, then merge into `main`.
-- **Worktree Location:** `d:\_CLAUDE_COWORK\PROJ001\claude-outputs\wt-energy-supplier-phase0\energy-supplier-portal-automation` is currently checked out on `feat/phase2-quotes-usage-dd`.
+- **Worktree Location:** `<local-worktree>/energy-supplier-portal-automation` is currently checked out on `feat/phase2-quotes-usage-dd`.
 
 ### Recommended Next Steps
 1. **Merge Phase 2 PR #1** once `verify` CI passes on `ubuntu-latest`.
-2. **Phase 3 (Solar Export / FiT & Network Faults):** Add quarterly solar generation/export reading submission with meter photo upload validation (MIME/size checks) and export credit reconciliation into statements, plus optional Toxiproxy Docker profile (`E:\_DockerData`).
+2. **Phase 3 (Solar Export / FiT & Network Faults):** Add quarterly solar generation/export reading submission with meter photo upload validation (MIME/size checks) and export credit reconciliation into statements, plus optional Toxiproxy Docker profile (`<local-docker-storage>`, later formally parked per owner decision A4 on 2026-12-14).
 3. **Portfolio Registration:** Once Phase 2/3 is settled and audited for public release, update `PORTFOLIO_BACKLOG.md`, `PORTFOLIO_CAPABILITY_MATRIX.md` (moving **Resilience / fault injection** from `Gap` → `Delivered`), and `portfolio-prompts/registry.yml`.

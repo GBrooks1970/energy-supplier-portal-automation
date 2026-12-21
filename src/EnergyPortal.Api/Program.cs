@@ -1,12 +1,42 @@
+using System.Globalization;
 using EnergyPortal.Api;
+using Microsoft.AspNetCore.Cors;
+
+const string LocalDevCorsPolicy = "LocalDevCors";
+string[] allowedLocalOrigins =
+[
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5085",
+    "http://127.0.0.1:5085"
+];
 
 var builder = WebApplication.CreateBuilder(args);
+
+var configuredFixedUtc = Environment.GetEnvironmentVariable("ENERGY_PORTAL_FIXED_UTC");
+if (!builder.Environment.IsProduction() &&
+    !string.IsNullOrWhiteSpace(configuredFixedUtc) &&
+    DateTimeOffset.TryParse(
+        configuredFixedUtc,
+        CultureInfo.InvariantCulture,
+        DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+        out var parsedFixedUtc))
+{
+    builder.Services.AddSingleton<TimeProvider>(new FixedTimeProvider(parsedFixedUtc));
+}
+else
+{
+    builder.Services.AddSingleton(TimeProvider.System);
+}
+
 builder.Services.AddSingleton<FaultStore>();
 builder.Services.AddSingleton<EnergyStore>();
 builder.Services.AddCors(options =>
 {
-    options.AddDefaultPolicy(policy =>
-        policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod());
+    options.AddPolicy(LocalDevCorsPolicy, policy =>
+        policy.WithOrigins(allowedLocalOrigins)
+              .WithMethods("GET", "POST", "PUT", "DELETE")
+              .WithHeaders("Authorization", "Content-Type", "Idempotency-Key"));
 });
 
 var app = builder.Build();
@@ -55,23 +85,35 @@ static IResult? AuthorizeAccount(HttpContext ctx, EnergyStore store, string acco
     return null;
 }
 
-app.MapGet("/health", (IHostEnvironment env, FaultStore faults) =>
+var apiGroup = app.MapGroup(string.Empty);
+if (!app.Environment.IsProduction())
+{
+    apiGroup.RequireCors(LocalDevCorsPolicy);
+}
+
+apiGroup.MapGet("/health", (IHostEnvironment env, FaultStore faults, TimeProvider timeProvider) =>
     Results.Ok(new
     {
         status = "healthy",
         service = "energy-portal-api",
         environment = env.EnvironmentName,
         activeFaults = faults.ActiveCount,
-        utcTime = DateTimeOffset.UtcNow
+        utcTime = timeProvider.GetUtcNow()
     }));
 
-app.MapPost("/api/auth/login", (LoginRequest request, EnergyStore store) =>
+apiGroup.MapPost("/api/auth/login", (LoginRequest request, EnergyStore store) =>
 {
     var result = store.Authenticate(request);
     return result is null ? UnauthorizedProblem() : Results.Ok(result);
 });
 
-app.MapGet("/api/accounts/{accountId}", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+apiGroup.MapPost("/api/auth/logout", (HttpContext ctx, EnergyStore store) =>
+{
+    var authHeader = ctx.Request.Headers.Authorization.ToString();
+    return store.RevokeToken(authHeader) ? Results.NoContent() : UnauthorizedProblem();
+});
+
+apiGroup.MapGet("/api/accounts/{accountId}", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -89,7 +131,7 @@ app.MapGet("/api/accounts/{accountId}", async (string accountId, HttpContext ctx
         : Results.Ok(summary);
 });
 
-app.MapGet("/api/accounts/{accountId}/readings", (string accountId, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapGet("/api/accounts/{accountId}/readings", (string accountId, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -102,7 +144,7 @@ app.MapGet("/api/accounts/{accountId}/readings", (string accountId, HttpContext 
         : Results.Ok(readings);
 });
 
-app.MapPost("/api/accounts/{accountId}/readings", async (string accountId, SubmitReadingRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+apiGroup.MapPost("/api/accounts/{accountId}/readings", async (string accountId, SubmitReadingRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -124,7 +166,7 @@ app.MapPost("/api/accounts/{accountId}/readings", async (string accountId, Submi
     return Results.Created($"/api/accounts/{accountId}/readings/{reading.ReadingId}", reading);
 });
 
-app.MapGet("/api/accounts/{accountId}/statements", (string accountId, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapGet("/api/accounts/{accountId}/statements", (string accountId, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -137,7 +179,7 @@ app.MapGet("/api/accounts/{accountId}/statements", (string accountId, HttpContex
         : Results.Ok(statements);
 });
 
-app.MapPost("/api/accounts/{accountId}/payments", async (string accountId, SubmitPaymentRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+apiGroup.MapPost("/api/accounts/{accountId}/payments", async (string accountId, SubmitPaymentRequest request, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -159,7 +201,7 @@ app.MapPost("/api/accounts/{accountId}/payments", async (string accountId, Submi
     return Results.Created($"/api/accounts/{accountId}/payments/{receipt.PaymentId}", receipt);
 });
 
-app.MapPost("/api/quotes", async (QuoteRequest request, FaultStore faults, CancellationToken ct) =>
+apiGroup.MapPost("/api/quotes", async (QuoteRequest request, FaultStore faults, CancellationToken ct) =>
 {
     if (await faults.ApplyIfFaultedAsync("tariff-lookup", ct) is { } faultResult)
     {
@@ -170,7 +212,7 @@ app.MapPost("/api/quotes", async (QuoteRequest request, FaultStore faults, Cance
     return error is not null || quote is null ? ToProblem(error!) : Results.Ok(quote);
 });
 
-app.MapPost("/api/accounts/{accountId}/tariff-switch", (string accountId, TariffSwitchRequest request, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapPost("/api/accounts/{accountId}/tariff-switch", (string accountId, TariffSwitchRequest request, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -181,7 +223,7 @@ app.MapPost("/api/accounts/{accountId}/tariff-switch", (string accountId, Tariff
     return error is not null || account is null ? ToProblem(error!) : Results.Ok(account);
 });
 
-app.MapGet("/api/accounts/{accountId}/usage", (string accountId, string? granularity, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapGet("/api/accounts/{accountId}/usage", (string accountId, string? granularity, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -192,7 +234,7 @@ app.MapGet("/api/accounts/{accountId}/usage", (string accountId, string? granula
     return error is not null || usage is null ? ToProblem(error!) : Results.Ok(usage);
 });
 
-app.MapGet("/api/accounts/{accountId}/direct-debit", (string accountId, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapGet("/api/accounts/{accountId}/direct-debit", (string accountId, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -205,7 +247,7 @@ app.MapGet("/api/accounts/{accountId}/direct-debit", (string accountId, HttpCont
         : Results.Ok(dd);
 });
 
-app.MapPut("/api/accounts/{accountId}/direct-debit", (string accountId, UpdateDirectDebitRequest request, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapPut("/api/accounts/{accountId}/direct-debit", (string accountId, UpdateDirectDebitRequest request, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -216,7 +258,7 @@ app.MapPut("/api/accounts/{accountId}/direct-debit", (string accountId, UpdateDi
     return error is not null || dd is null ? ToProblem(error!) : Results.Ok(dd);
 });
 
-app.MapGet("/api/accounts/{accountId}/solar-export", (string accountId, HttpContext ctx, EnergyStore store) =>
+apiGroup.MapGet("/api/accounts/{accountId}/solar-export", (string accountId, HttpContext ctx, EnergyStore store) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -229,7 +271,7 @@ app.MapGet("/api/accounts/{accountId}/solar-export", (string accountId, HttpCont
         : Results.Ok(summary);
 });
 
-app.MapPost("/api/accounts/{accountId}/solar-export/submissions", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
+apiGroup.MapPost("/api/accounts/{accountId}/solar-export/submissions", async (string accountId, HttpContext ctx, EnergyStore store, FaultStore faults, CancellationToken ct) =>
 {
     if (AuthorizeAccount(ctx, store, accountId) is { } authError)
     {
@@ -248,12 +290,14 @@ app.MapPost("/api/accounts/{accountId}/solar-export/submissions", async (string 
 
     var form = await ctx.Request.ReadFormAsync(ct);
     var quarter = form["quarter"].ToString();
-    if (!int.TryParse(form["generationKwh"].ToString(), out var generationKwh) ||
-        !int.TryParse(form["exportKwh"].ToString(), out var exportKwh))
+    if (!int.TryParse(form["generationKwh"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var generationKwh) ||
+        !int.TryParse(form["exportKwh"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var exportKwh))
     {
         return ToProblem(new DomainError(422, "Invalid solar reading values", "generationKwh and exportKwh must be whole integers.", "INVALID_READING_FORMAT"));
     }
 
+    // Photo validation deliberately precedes store idempotency check so validatedPhoto.Sha256Hex
+    // participates in the idempotency payload fingerprint (preventing silent reuse with a different photo).
     var photoFile = form.Files.GetFile("meterPhoto");
     var (validatedPhoto, photoError) = await SolarPhotoValidator.ValidateAsync(photoFile, ct);
     if (photoError is not null || validatedPhoto is null)
@@ -272,6 +316,7 @@ app.MapPost("/api/accounts/{accountId}/solar-export/submissions", async (string 
 }).DisableAntiforgery();
 
 var testGroup = app.MapGroup("/api/test")
+    .WithMetadata(new DisableCorsAttribute())
     .AddEndpointFilter(async (invocationContext, next) =>
     {
         var httpContext = invocationContext.HttpContext;
@@ -327,5 +372,10 @@ testGroup.MapDelete("/faults", (FaultStore faults) =>
 app.MapFallbackToFile("index.html");
 
 app.Run();
+
+public sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => utcNow;
+}
 
 public partial class Program;

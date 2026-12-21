@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace EnergyPortal.Api;
 
@@ -9,8 +12,10 @@ public sealed class EnergyAccountState
     public required string Email { get; init; }
     public required string Password { get; init; }
     public required string CustomerName { get; init; }
+    public required string Postcode { get; set; }
     public required string TariffName { get; set; }
     public required int UnitRatePence { get; set; }
+    public required int OffPeakRatePence { get; set; }
     public required int StandingChargePencePerDay { get; set; }
     public required bool HasSmartMeter { get; init; }
     public int BalancePence { get; set; }
@@ -31,18 +36,25 @@ public sealed class EnergyAccountState
 
 public sealed record DomainError(int StatusCode, string Title, string Detail, string ErrorCode);
 
-public sealed class EnergyStore
+public sealed partial class EnergyStore
 {
+    private sealed record IdempotencyEntry<T>(string PayloadFingerprint, T Response);
+
+    [GeneratedRegex(@"^\d{4}-Q[1-4]$", RegexOptions.CultureInvariant)]
+    private static partial Regex QuarterRegex();
+
+    private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
     private readonly Dictionary<string, EnergyAccountState> _accounts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _tokens = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, MeterReading> _readingIdempotency = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, PaymentReceipt> _paymentIdempotency = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, SolarExportSubmission> _solarIdempotency = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IdempotencyEntry<MeterReading>> _readingIdempotency = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IdempotencyEntry<PaymentReceipt>> _paymentIdempotency = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IdempotencyEntry<SolarExportSubmission>> _solarIdempotency = new(StringComparer.Ordinal);
     private int _sequence = 100;
 
-    public EnergyStore()
+    public EnergyStore(TimeProvider? timeProvider = null)
     {
+        _timeProvider = timeProvider ?? TimeProvider.System;
         Reset();
     }
 
@@ -63,8 +75,10 @@ public sealed class EnergyStore
                 Email = "alice.green@example.uk",
                 Password = "GreenEnergy!2026",
                 CustomerName = "Alice Green",
+                Postcode = "M1 1AE",
                 TariffName = "100% Renewable Fixed 12M",
                 UnitRatePence = 24,
+                OffPeakRatePence = 24,
                 StandingChargePencePerDay = 60,
                 HasSmartMeter = true,
                 BalancePence = 4500,
@@ -108,9 +122,11 @@ public sealed class EnergyStore
                 Email = "bob.wind@example.uk",
                 Password = "WindPower!2026",
                 CustomerName = "Bob Wind",
+                Postcode = "SW1A 1AA",
                 TariffName = "100% Renewable Fixed 12M",
                 UnitRatePence = 24,
-                StandingChargePencePerDay = 60,
+                OffPeakRatePence = 24,
+                StandingChargePencePerDay = 57,
                 HasSmartMeter = false,
                 BalancePence = 1200,
                 DirectDebitAmountPence = 6500,
@@ -157,6 +173,23 @@ public sealed class EnergyStore
 
     public string? ResolveAccountIdFromToken(string? authorizationHeader)
     {
+        var token = ExtractBearerToken(authorizationHeader);
+        if (token is null)
+        {
+            return null;
+        }
+
+        return _tokens.TryGetValue(token, out var accountId) ? accountId : null;
+    }
+
+    public bool RevokeToken(string? authorizationHeader)
+    {
+        var token = ExtractBearerToken(authorizationHeader);
+        return token is not null && _tokens.TryRemove(token, out _);
+    }
+
+    private static string? ExtractBearerToken(string? authorizationHeader)
+    {
         if (string.IsNullOrWhiteSpace(authorizationHeader) ||
             !authorizationHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
@@ -164,25 +197,37 @@ public sealed class EnergyStore
         }
 
         var token = authorizationHeader["Bearer ".Length..].Trim();
-        return _tokens.TryGetValue(token, out var accountId) ? accountId : null;
+        return string.IsNullOrWhiteSpace(token) ? null : token;
     }
+
+    private static string ComputeFingerprint(params string[] parts)
+    {
+        var canonical = string.Join('\u001f', parts);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
+    }
+
+    private static DomainError IdempotencyConflictError() =>
+        new(
+            409,
+            "Idempotency key conflict",
+            "The supplied Idempotency-Key was already used with a different request payload.",
+            "IDEMPOTENCY_KEY_CONFLICT");
+
+    private static AccountSummary ToAccountSummary(EnergyAccountState a) =>
+        new(
+            a.AccountId,
+            a.CustomerName,
+            a.TariffName,
+            a.UnitRatePence,
+            a.OffPeakRatePence,
+            a.StandingChargePencePerDay,
+            a.BalancePence);
 
     public AccountSummary? GetAccountSummary(string accountId)
     {
         lock (_lock)
         {
-            if (!_accounts.TryGetValue(accountId, out var a))
-            {
-                return null;
-            }
-
-            return new AccountSummary(
-                a.AccountId,
-                a.CustomerName,
-                a.TariffName,
-                a.UnitRatePence,
-                a.StandingChargePencePerDay,
-                a.BalancePence);
+            return _accounts.TryGetValue(accountId, out var a) ? ToAccountSummary(a) : null;
         }
     }
 
@@ -224,32 +269,44 @@ public sealed class EnergyStore
                 return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
             }
 
+            var fuel = request.Fuel?.Trim().ToLowerInvariant() ?? string.Empty;
+            var trimmedDate = request.ReadingDate?.Trim() ?? string.Empty;
+            var fingerprint = ComputeFingerprint(
+                "reading",
+                accountId,
+                fuel,
+                request.ValueKwh.ToString(CultureInfo.InvariantCulture),
+                trimmedDate,
+                request.IsRollover ? "1" : "0");
+
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
                 var compositeKey = $"{accountId}:reading:{idempotencyKey.Trim()}";
                 if (_readingIdempotency.TryGetValue(compositeKey, out var existing))
                 {
-                    return (existing, null);
+                    return string.Equals(existing.PayloadFingerprint, fingerprint, StringComparison.Ordinal)
+                        ? (existing.Response, null)
+                        : (null, IdempotencyConflictError());
                 }
             }
 
-            var fuel = request.Fuel?.Trim().ToLowerInvariant();
             if (fuel is not ("electricity" or "gas"))
             {
                 return (null, new DomainError(422, "Invalid fuel type", "Fuel must be 'electricity' or 'gas'.", "INVALID_READING_FORMAT"));
             }
 
-            if (request.ValueKwh < 0 || request.ValueKwh > 999_999)
+            if (request.ValueKwh < 0 || request.ValueKwh > BillingCalculator.MaxMeterReadingKwh)
             {
-                return (null, new DomainError(422, "Invalid meter reading value", "Meter reading must be between 0 and 999999 kWh.", "INVALID_READING_FORMAT"));
+                return (null, new DomainError(422, "Invalid meter reading value", $"Meter reading must be between 0 and {BillingCalculator.MaxMeterReadingKwh} kWh.", "INVALID_READING_FORMAT"));
             }
 
-            if (!DateOnly.TryParseExact(request.ReadingDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            if (!DateOnly.TryParseExact(trimmedDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
             {
                 return (null, new DomainError(422, "Invalid reading date", "Reading date must use YYYY-MM-DD format.", "INVALID_READING_FORMAT"));
             }
 
-            var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
+            var now = _timeProvider.GetUtcNow();
+            var todayUtc = DateOnly.FromDateTime(now.UtcDateTime);
             if (parsedDate > todayUtc)
             {
                 return (null, new DomainError(422, "Future reading date not allowed", $"Reading date {parsedDate:yyyy-MM-dd} cannot be in the future.", "FUTURE_DATE_NOT_ALLOWED"));
@@ -264,6 +321,20 @@ public sealed class EnergyStore
 
             if (previous is not null)
             {
+                if (DateOnly.TryParseExact(previous.ReadingDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var prevDate))
+                {
+                    if (parsedDate < prevDate)
+                    {
+                        return (null, new DomainError(
+                            422,
+                            "Reading date before previous",
+                            $"Reading date {parsedDate:yyyy-MM-dd} cannot be earlier than previous {fuel} reading date ({previous.ReadingDate}).",
+                            "READING_DATE_BEFORE_PREVIOUS"));
+                    }
+
+                    periodDays = Math.Max(1, parsedDate.DayNumber - prevDate.DayNumber);
+                }
+
                 if (request.ValueKwh < previous.ValueKwh && !request.IsRollover)
                 {
                     return (null, new DomainError(
@@ -273,15 +344,38 @@ public sealed class EnergyStore
                         "READING_TOO_LOW"));
                 }
 
-                consumptionKwh = BillingCalculator.CalculateConsumptionKwh(previous.ValueKwh, request.ValueKwh, request.IsRollover);
-
-                if (DateOnly.TryParseExact(previous.ReadingDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var prevDate))
+                if (!BillingCalculator.CanCalculateConsumption(previous.ValueKwh, request.ValueKwh, request.IsRollover))
                 {
-                    periodDays = Math.Max(1, parsedDate.DayNumber - prevDate.DayNumber);
+                    return (null, new DomainError(
+                        422,
+                        "Invalid meter rollover",
+                        $"Submitted {fuel} rollover reading ({request.ValueKwh} kWh) from {previous.ValueKwh} kWh violates dial bounds.",
+                        "INVALID_ROLLOVER"));
                 }
+
+                consumptionKwh = BillingCalculator.CalculateConsumptionKwh(previous.ValueKwh, request.ValueKwh, request.IsRollover);
             }
 
-            var now = DateTimeOffset.UtcNow;
+            BillingLineItems charges;
+            int updatedBalance;
+            try
+            {
+                charges = BillingCalculator.CalculateCharges(
+                    consumptionKwh,
+                    account.UnitRatePence,
+                    account.StandingChargePencePerDay,
+                    periodDays);
+                updatedBalance = checked(account.BalancePence + charges.TotalPence);
+            }
+            catch (OverflowException)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Billing calculation overflow",
+                    "Calculated statement total exceeds supported integer-pence balance range.",
+                    "ARITHMETIC_OVERFLOW"));
+            }
+
             var seq = ++_sequence;
             var reading = new MeterReading(
                 $"RD-{seq}",
@@ -290,12 +384,6 @@ public sealed class EnergyStore
                 request.ValueKwh,
                 parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 now);
-
-            var charges = BillingCalculator.CalculateCharges(
-                consumptionKwh,
-                account.UnitRatePence,
-                account.StandingChargePencePerDay,
-                periodDays);
 
             var statement = new Statement(
                 $"ST-{seq}",
@@ -309,11 +397,11 @@ public sealed class EnergyStore
 
             account.Readings.Add(reading);
             account.Statements.Add(statement);
-            account.BalancePence += charges.TotalPence;
+            account.BalancePence = updatedBalance;
 
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
-                _readingIdempotency[$"{accountId}:reading:{idempotencyKey.Trim()}"] = reading;
+                _readingIdempotency[$"{accountId}:reading:{idempotencyKey.Trim()}"] = new IdempotencyEntry<MeterReading>(fingerprint, reading);
             }
 
             return (reading, null);
@@ -332,12 +420,21 @@ public sealed class EnergyStore
                 return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
             }
 
+            var trimmedToken = request.PaymentToken?.Trim() ?? string.Empty;
+            var fingerprint = ComputeFingerprint(
+                "payment",
+                accountId,
+                request.AmountPence.ToString(CultureInfo.InvariantCulture),
+                trimmedToken);
+
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
                 var compositeKey = $"{accountId}:payment:{idempotencyKey.Trim()}";
                 if (_paymentIdempotency.TryGetValue(compositeKey, out var existing))
                 {
-                    return (existing, null);
+                    return string.Equals(existing.PayloadFingerprint, fingerprint, StringComparison.Ordinal)
+                        ? (existing.Response, null)
+                        : (null, IdempotencyConflictError());
                 }
             }
 
@@ -346,26 +443,40 @@ public sealed class EnergyStore
                 return (null, new DomainError(422, "Invalid payment amount", "Payment amount must be between £1.00 (100p) and £5,000.00 (500000p).", "INVALID_PAYMENT_AMOUNT"));
             }
 
-            if (string.IsNullOrWhiteSpace(request.PaymentToken) || request.PaymentToken.Trim().Length < 4)
+            if (trimmedToken.Length < 4)
             {
                 return (null, new DomainError(422, "Invalid payment token", "A valid payment token is required.", "INVALID_PAYMENT_TOKEN"));
             }
 
+            int updatedBalance;
+            try
+            {
+                updatedBalance = checked(account.BalancePence - request.AmountPence);
+            }
+            catch (OverflowException)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Balance calculation overflow",
+                    "Payment would exceed supported integer-pence balance range.",
+                    "ARITHMETIC_OVERFLOW"));
+            }
+
             var seq = ++_sequence;
-            account.BalancePence -= request.AmountPence;
+            account.BalancePence = updatedBalance;
 
             var receipt = new PaymentReceipt(
                 $"PAY-{seq}",
                 account.AccountId,
                 request.AmountPence,
                 account.BalancePence,
-                DateTimeOffset.UtcNow);
+                _timeProvider.GetUtcNow());
 
             account.Payments.Add(receipt);
 
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
-                _paymentIdempotency[$"{accountId}:payment:{idempotencyKey.Trim()}"] = receipt;
+                _paymentIdempotency[$"{accountId}:payment:{idempotencyKey.Trim()}"] = new IdempotencyEntry<PaymentReceipt>(fingerprint, receipt);
             }
 
             return (receipt, null);
@@ -381,7 +492,22 @@ public sealed class EnergyStore
                 return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
             }
 
-            var tariff = QuoteCalculator.LookupTariff(request.TariffCode);
+            var effectivePostcode = account.Postcode;
+            if (!string.IsNullOrWhiteSpace(request.Postcode))
+            {
+                if (!QuoteCalculator.IsValidPostcode(request.Postcode))
+                {
+                    return (null, new DomainError(
+                        422,
+                        "Invalid UK postcode",
+                        $"'{request.Postcode.Trim()}' is not a valid UK postcode format (e.g. SN15 1GH).",
+                        "INVALID_POSTCODE"));
+                }
+
+                effectivePostcode = QuoteCalculator.NormalizePostcode(request.Postcode);
+            }
+
+            var tariff = QuoteCalculator.LookupTariff(request.TariffCode, effectivePostcode);
             if (tariff is null)
             {
                 return (null, new DomainError(422, "Unknown tariff code", $"Tariff '{request.TariffCode}' is not available.", "INVALID_TARIFF_CODE"));
@@ -396,17 +522,13 @@ public sealed class EnergyStore
                     "SMART_METER_REQUIRED"));
             }
 
+            account.Postcode = effectivePostcode;
             account.TariffName = tariff.Value.Name;
             account.UnitRatePence = tariff.Value.UnitRatePence;
+            account.OffPeakRatePence = tariff.Value.OffPeakRatePence;
             account.StandingChargePencePerDay = tariff.Value.StandingChargePencePerDay;
 
-            return (new AccountSummary(
-                account.AccountId,
-                account.CustomerName,
-                account.TariffName,
-                account.UnitRatePence,
-                account.StandingChargePencePerDay,
-                account.BalancePence), null);
+            return (ToAccountSummary(account), null);
         }
     }
 
@@ -461,7 +583,7 @@ public sealed class EnergyStore
             }
 
             var buckets = rawBuckets
-                .Select(b => new UsageBucket(b.Label, b.Kwh, b.Kwh * account.UnitRatePence))
+                .Select(b => new UsageBucket(b.Label, b.Kwh, checked(b.Kwh * account.UnitRatePence)))
                 .ToList();
 
             var totalKwh = buckets.Sum(b => b.Kwh);
@@ -519,7 +641,7 @@ public sealed class EnergyStore
 
             account.DirectDebitAmountPence = request.MonthlyAmountPence;
             account.DirectDebitCollectionDay = request.CollectionDay;
-            account.DirectDebitUpdatedAtUtc = DateTimeOffset.UtcNow;
+            account.DirectDebitUpdatedAtUtc = _timeProvider.GetUtcNow();
 
             return (new DirectDebitArrangement(
                 account.AccountId,
@@ -566,23 +688,43 @@ public sealed class EnergyStore
                 return (null, new DomainError(404, "Account not found", $"Account '{accountId}' does not exist.", "ACCOUNT_NOT_FOUND"));
             }
 
+            var cleanQuarter = quarter?.Trim() ?? string.Empty;
+            var fingerprint = ComputeFingerprint(
+                "solar",
+                accountId,
+                cleanQuarter,
+                generationKwh.ToString(CultureInfo.InvariantCulture),
+                exportKwh.ToString(CultureInfo.InvariantCulture),
+                photo.Sha256Hex);
+
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
                 var compositeKey = $"{accountId}:solar:{idempotencyKey.Trim()}";
                 if (_solarIdempotency.TryGetValue(compositeKey, out var existing))
                 {
-                    return (existing, null);
+                    return string.Equals(existing.PayloadFingerprint, fingerprint, StringComparison.Ordinal)
+                        ? (existing.Response, null)
+                        : (null, IdempotencyConflictError());
                 }
             }
 
-            var cleanQuarter = quarter?.Trim() ?? string.Empty;
-            if (!System.Text.RegularExpressions.Regex.IsMatch(cleanQuarter, @"^\d{4}-Q[1-4]$"))
+            if (!QuarterRegex().IsMatch(cleanQuarter))
             {
                 return (null, new DomainError(
                     422,
                     "Invalid quarter format",
                     "Quarter must match YYYY-Q1..Q4 (e.g. 2026-Q4).",
                     "INVALID_QUARTER"));
+            }
+
+            if (generationKwh < 0 || generationKwh > BillingCalculator.MaxMeterReadingKwh ||
+                exportKwh < 0 || exportKwh > BillingCalculator.MaxMeterReadingKwh)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Invalid solar reading value",
+                    $"Solar generation and export readings must be between 0 and {BillingCalculator.MaxMeterReadingKwh} kWh.",
+                    "INVALID_READING_FORMAT"));
             }
 
             if (generationKwh < account.LastGenerationKwh || exportKwh < account.LastExportKwh)
@@ -605,13 +747,32 @@ public sealed class EnergyStore
                     "EXPORT_EXCEEDS_GENERATION"));
             }
 
-            var generationPaymentPence = generationDelta * account.GenerationRatePencePerKwh;
-            var exportPaymentPence = exportDelta * account.ExportRatePencePerKwh;
-            var totalCreditPence = generationPaymentPence + exportPaymentPence;
+            int generationPaymentPence;
+            int exportPaymentPence;
+            int totalCreditPence;
+            int updatedBalance;
+            try
+            {
+                checked
+                {
+                    generationPaymentPence = generationDelta * account.GenerationRatePencePerKwh;
+                    exportPaymentPence = exportDelta * account.ExportRatePencePerKwh;
+                    totalCreditPence = generationPaymentPence + exportPaymentPence;
+                    updatedBalance = account.BalancePence - totalCreditPence;
+                }
+            }
+            catch (OverflowException)
+            {
+                return (null, new DomainError(
+                    422,
+                    "Solar credit calculation overflow",
+                    "Calculated Feed-in Tariff credit exceeds supported integer-pence balance range.",
+                    "ARITHMETIC_OVERFLOW"));
+            }
 
             account.LastGenerationKwh = generationKwh;
             account.LastExportKwh = exportKwh;
-            account.BalancePence -= totalCreditPence;
+            account.BalancePence = updatedBalance;
 
             var seq = ++_sequence;
             var submission = new SolarExportSubmission(
@@ -630,13 +791,13 @@ public sealed class EnergyStore
                 photo.ContentType,
                 photo.SizeBytes,
                 photo.Sha256Hex,
-                DateTimeOffset.UtcNow);
+                _timeProvider.GetUtcNow());
 
             account.SolarSubmissions.Add(submission);
 
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
-                _solarIdempotency[$"{accountId}:solar:{idempotencyKey.Trim()}"] = submission;
+                _solarIdempotency[$"{accountId}:solar:{idempotencyKey.Trim()}"] = new IdempotencyEntry<SolarExportSubmission>(fingerprint, submission);
             }
 
             return (submission, null);
