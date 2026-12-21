@@ -1,16 +1,19 @@
 ---
 version: 1
 created: 2026-12-21T15:45Z
-updated: 2026-12-21T16:09Z
+updated: 2026-12-21T16:51Z
 local-edition-created: 2026-12-21T16:09Z
 project: energy-supplier-portal-automation
 type: implementation-plan
 item: LIFECYCLE-P7-B4
-status: in-progress
+status: implemented
 approved: "2026-12-21"
 approved-by: project owner
 merge-authority: owner
-delivered: in-progress
+delivered: "2026-12-21"
+delivered-by: Codex under owner authority
+pull-request: https://github.com/GBrooks1970/energy-supplier-portal-automation/pull/6
+merge-commit: 44fee2b7540a62ba88987454b283f198193d751d
 language: en-GB
 ---
 
@@ -88,4 +91,21 @@ repeat the affected checks and hold dependent registration until recovery.
 
 ## Outcome
 
-Approval recorded before implementation. Verification and delivery pending.
+### Integrated on 21 December 2026
+
+The project owner authorised [#6](https://github.com/GBrooks1970/energy-supplier-portal-automation/pull/6) separately. It merged at 16:47:14 UTC.
+[Main `44fee2b`](https://github.com/GBrooks1970/energy-supplier-portal-automation/commit/44fee2b7540a62ba88987454b283f198193d751d) has the same tree as the reviewed
+`f2dc499`. Only the project owner can authorise another merge.
+
+  - Approval commit `a49e236` preceded the guidance. [PR verification](https://github.com/GBrooks1970/energy-supplier-portal-automation/actions/runs/50842961624)
+    and [main verification](https://github.com/GBrooks1970/energy-supplier-portal-automation/actions/runs/50850040098) passed, including
+    the dependency gate. The separate scheduled audit had no push trigger.
+  - Node 24.22.3 and .NET SDK 10.0.405 reported zero npm or NuGet findings.
+    Type checking, OpenAPI, the web build, all 32 .NET tests and all 55
+    Playwright tests passed. The application ran locally. No deployment or
+    external smoke run was required. See the [implementation log](../implementation-logs/2026-12-21_lifecycle-p7-b4.md)
+    and [walkthrough](../walkthroughs/2026-12-21_lifecycle-p7-b4.md).
+  - The merged export passed 13 local link and anchor checks. Broken
+    headings, index paths and reciprocal revision links failed as expected
+    and passed after restoration. Simulated authority checks held 12 cases
+    and permitted four. No production agent was exercised.
