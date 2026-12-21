@@ -1,15 +1,18 @@
 ---
 version: 1
 created: 2026-12-15T20:24Z
-updated: 2026-12-16T18:52Z
+updated: 2026-12-21T16:33Z
 project: energy-supplier-portal-automation
 type: implementation-plan
 item: ESP-MAINT-01
-status: in-progress
+status: implemented
 approved: "2026-12-16"
 approved-by: Gary Brooks
 merge-authority: owner
-delivered: in-progress
+delivered: "2026-12-21"
+delivered-by: Antigravity under Gary Brooks authority
+pull-request: https://github.com/GBrooks1970/energy-supplier-portal-automation/pull/5
+merge-commit: d789e7d3f65756a08b0dfdabd6b33b99d6a3ebb5
 language: en-GB
 ---
 
@@ -275,4 +278,10 @@ Approved on 16 December 2026 by **Gary Brooks** for `ESP-MAINT-01 v1` (all local
 
 ## Outcome
 
-Pending owner approval and verified delivery. Implementation results, exact audit outputs, test counts, PR links, merge commit SHA, and parent handover `v2` reference will be appended here after integration.
+Delivered and verified on 2026-12-21:
+
+  - **Merged PR:** [PR #5](https://github.com/GBrooks1970/energy-supplier-portal-automation/pull/5) merged to `main` by owner Gary Brooks at `d789e7d3f65756a08b0dfdabd6b33b99d6a3ebb5` (`d789e7d`).
+  - **Exact-merge `main` CI:** `verify` run [`50840744908`](https://github.com/GBrooks1970/energy-supplier-portal-automation/actions/runs/50840744908) passed (`success`).
+  - **Verification counts:** `32` `.NET 10` xUnit tests + `55` Playwright tests (including `8` zero-waiver WCAG A+AA states); `0` npm audit and `0` NuGet vulnerabilities; weekly `.github/workflows/dependency-audit.yml` active; `README.md` `## Development Workflow` and `docs/project-contract.md` live on `main`.
+  - **Post-merge housekeeping (`Q-4`):** Pruned four confirmed-merged remote branches; `0` open PRs remain.
+  - **Delivery records:** [`docs/implementation-logs/2026-12-16_esp-maint-01-review-remediation.md`](../implementation-logs/2026-12-16_esp-maint-01-review-remediation.md), paired portfolio handover `v2` in `test-automation-portfolio/session-notes/`, and `energy-supplier-portal-automation: README.md` registered in portfolio root `tools/ci/lifecycle-adoption.yml`.
