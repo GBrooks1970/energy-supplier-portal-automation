@@ -1,7 +1,7 @@
 # Energy Supplier Portal Automation - Backlog
 
-**Version:** 3 - `ESP-MAINT-01` merged on `main` (PR #5, `d789e7d`, 2026-12-21) with post-merge CI `verify` green; zero active open risks (project resting)
-**Last Updated:** 2026-12-21
+**Version:** 4 - Implementation Kanban board added on 2026-12-23 under the owner-approved portfolio [P-13 stage 4 plan](https://github.com/GBrooks1970/test-automation-portfolio/blob/main/docs/implementation-plans/2026-12-23_p-13-stage-4-boards.md); the parked Toxiproxy item gained a score and a status line so that it has a card. Version 3: `ESP-MAINT-01` merged on `main` (PR #5, `d789e7d`, 2026-12-21) with post-merge CI `verify` green; zero active open risks (project resting)
+**Last Updated:** 2026-12-23
 **Based on:** `main` at `d789e7d`, [Antigravity Gemini 4 v1 code review](../.review/CODE_REVIEW_Antigravity_Gemini_4_v1_20261214T1739Z/01_EXECUTIVE_SUMMARY.md), [ESP-MAINT-01 v1 implementation plan](implementation-plans/2026-12-15_esp-maint-01-review-remediation-and-hardening.md), [ESP-MAINT-01 implementation log](implementation-logs/2026-12-16_esp-maint-01-review-remediation.md), [Phases 0-2 walkthrough](walkthroughs/2026-11-24_phases-0-to-2-mvp-and-expansion.md), and [Phase 3 walkthrough](walkthroughs/2026-11-25_phase-3-solar-fit-and-photo-validation.md).
 
 This backlog is the single source of truth for delivered phases, outstanding risks, and maintenance candidates for `energy-supplier-portal-automation`. Risks are ordered by priority score (highest first).
@@ -78,8 +78,10 @@ _None._
 **Resolution:** Completed and merged initial codebase, architecture, ISTQB strategy, and dependency audit review (`Grade B-`, 10 findings triaged into `ESP-MAINT-01`).
 **See:** PR #4 merged as `d06e5fc`, [Antigravity Gemini 4 v1 code review](../.review/CODE_REVIEW_Antigravity_Gemini_4_v1_20261214T1739Z/01_EXECUTIVE_SUMMARY.md).
 
-#### ESP-OPT-TOXIPROXY: Optional Toxiproxy Docker Compose profile - Parked / Closed 2026-12-14 (`RECORDED`)
+#### Risk ESP-OPT-TOXIPROXY: Optional Toxiproxy Docker Compose profile - Score: 2
 
+**Priority Score:** Security Impact (0) + Breakage Probability (1) + Maintenance Burden (1) = **2 points** (scored 2026-12-23 for the board; the item stays closed)
+**Status:** RECORDED (parked and closed 2026-12-14)
 **Resolution:** Formally parked and closed per owner decision A4 (2026-12-14). The in-process, local-only guarded `FaultStore` (`http-503`, `timeout`, genuine truncated `malformed-json` `502`) plus Playwright network abort resilience tests satisfy the project's resilience showcase goals without introducing a Docker runtime dependency.
 
 ---
@@ -100,4 +102,5 @@ _None._
 
 - Update the version header and Risk Summary whenever items open, close, or change status.
 - Cross-reference code reviews in `.review/` and approved plans in `docs/implementation-plans/_index.md`.
+- The Kanban board is generated from this file. After an edit, run `npm run kanban:sync` and commit the board. An open or parked item needs the heading `#### Risk <ref>: <title> - Score: N` to get a card. Other headings can be skipped without a warning, so check the ticket count.
 - Authoritative verification gate: `npm run verify` (`typecheck`, `lint:openapi`, `build:web`, `test:dotnet`, `test:playwright`) plus `npm run audit:deps` (`docs/project-contract.md`).

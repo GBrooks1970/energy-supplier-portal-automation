@@ -45,6 +45,11 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      # Fails when the committed board differs from what docs/backlog.md generates. A pass must
+      # print "kanban: in sync"; a log without a "kanban:" line means the gate did not run.
+      - name: Check Kanban board matches the backlog
+        run: npm run lint:kanban
+
       - name: Lint OpenAPI 3.1 contract
         run: npm run lint:openapi
 
@@ -78,5 +83,5 @@ jobs:
             echo "- **Ref:** \`${{ github.ref_name }}\`"
             echo "- **Commit:** \`${{ github.sha }}\`"
             echo "- **Job status:** \`${{ job.status }}\`"
-            echo "- **Stages:** \`audit:deps\` -> \`typecheck\` -> \`lint:openapi\` -> \`build:web\` -> \`test:dotnet\` -> \`test:playwright\`"
+            echo "- **Stages:** \`audit:deps\` -> \`typecheck\` -> \`lint:kanban\` -> \`lint:openapi\` -> \`build:web\` -> \`test:dotnet\` -> \`test:playwright\`"
           } >> "$GITHUB_STEP_SUMMARY"
