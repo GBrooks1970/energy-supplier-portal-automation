@@ -2,6 +2,8 @@
 
 Contract-first UK renewable energy supplier SUT (**C# / .NET 10 ASP.NET Core Minimal API** + responsive **React 19 / Vite** customer portal) paired with a plain **`@playwright/test` + TypeScript** automation suite covering meter readings, integer-pence UK billing reconciliation, controllable resilience/fault injection, mobile-web viewports, zero-waiver WCAG A+AA accessibility (`axe-core`), fail-closed dependency auditing, and an optional `k6` read-surge smoke script.
 
+**Kanban board:** [backlog board](https://gbrooks1970.github.io/energy-supplier-portal-automation/), generated from [`docs/backlog.md`](docs/backlog.md)
+
 ## Architecture & Lanes
 
 | Lane | Location | Coverage |
@@ -55,6 +57,8 @@ npm run verify
 |---|---|
 | `npm run audit:deps` | Run `npm audit --omit=dev`, `npm audit --audit-level=high`, and fail-closed `npm run audit:dotnet` |
 | `npm run audit:dotnet` | Parse `dotnet list EnergyPortal.sln package --vulnerable --include-transitive --format json` fail-closed |
+| `npm run lint:kanban` | Fail when the committed Kanban board differs from `docs/backlog.md` (runs in `verify` CI) |
+| `npm run kanban:sync` | Regenerate the Kanban board after a backlog edit |
 | `npm run test:dotnet` | Run `.NET 10` xUnit domain, guard, CORS, logout, and resilience tests |
 | `npm run test:smoke` | Run read-only `@smoke` tests (zero `POST /api/test/reset` calls; safe against `Testing` and `Production` targets) |
 | `npx playwright test --project api` | Run REST API, OpenAPI `Ajv2020`, and negative-control specs |
